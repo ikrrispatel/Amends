@@ -44,72 +44,22 @@ ChronoMCP, if retained, wraps the mutation boundary between approval and provide
 
 ## 5. Repository layout
 
+The original hackathon tree below is retained as historical scope context. The
+implemented V2 tree is the source of truth for the current runtime:
+
 ```text
 Amends/
-├── docs/
-│   ├── AI_RULES.md
-│   ├── PRD.md
-│   ├── Architecture.md
-│   ├── plan.md
-│   ├── TEAM_SCHEDULE.md
-│   ├── DECISIONS.md
-│   └── BUILD_LOG.md
-├── app/
-│   ├── page.tsx
-│   ├── runs/[runId]/page.tsx
-│   └── api/
-│       ├── health/route.ts
-│       ├── demo/reset/route.ts
-│       ├── demo/fault/route.ts
-│       └── runs/[runId]/
-│           ├── inspect/route.ts
-│           ├── request-approval/route.ts
-│           ├── check-approval/route.ts
-│           └── execute/route.ts
-├── components/
-│   ├── incident-header.tsx
-│   ├── application-state-card.tsx
-│   ├── mismatch-table.tsx
-│   ├── recovery-plan.tsx
-│   ├── verification-checks.tsx
-│   └── audit-timeline.tsx
-├── src/
-│   ├── domain/
-│   │   ├── schemas.ts
-│   │   ├── compare.ts
-│   │   ├── impact.ts
-│   │   ├── plan.ts
-│   │   ├── verify.ts
-│   │   └── transitions.ts
-│   ├── application/
-│   │   ├── inspect-run.ts
-│   │   ├── approve-run.ts
-│   │   └── execute-recovery.ts
-│   ├── integrations/
-│   │   ├── stripe.ts
-│   │   ├── notion.ts
-│   │   ├── slack.ts
-│   │   └── openai.ts
-│   ├── infrastructure/
-│   │   ├── db.ts
-│   │   ├── env.ts
-│   │   ├── audit.ts
-│   │   ├── logger.ts
-│   │   └── rate-limit.ts
-│   └── chrono/
-│       ├── adapter.ts
-│       └── attribution.ts
-├── scripts/
-│   ├── reset-demo.ts
-│   ├── inject-fault.ts
-│   └── golden-run.ts
-├── tests/
-│   ├── unit/
-│   ├── integration/
-│   └── e2e/
-├── LICENSES/CHRONOMCP_LICENSE
-├── .env.example
-└── README.md
+├── src/app/page.tsx                         # evidence-driven run dashboard
+├── src/app/api/runs/[runId]/                 # inspect, plan, approve, recover
+├── src/app/api/demo/                         # explicit baseline reset/fault
+├── src/domain/                               # reconciliation, planner, saga, audit
+├── src/integrations/local-provider-world.ts  # stateful TEST-mode providers
+├── src/integrations/{stripe,notion,slack}.ts # guarded live-shaped adapters
+├── src/infrastructure/persistence/           # SQLite/Postgres run stores
+├── e2e/recovery.spec.ts                      # Playwright golden workflow
+├── reports/                                  # generated evaluation and gate evidence
+├── references/                               # provenance and license review
+└── .github/workflows/ci.yml                  # locked quality and security gate
 ```
 
 Only create folders when their phase begins.

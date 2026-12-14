@@ -1,0 +1,8 @@
+[allowlist]
+description = "Generated build, graph, dependency, and browser artifacts are not source-controlled release inputs."
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)\.next/''',
+  '''(^|/)graphify-out/cache/''',
+  '''(^|/)(test-results|playwright-report)/'''
+]

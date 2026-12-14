@@ -42,3 +42,13 @@ yarn-error.log*
 next-env.d.ts
 
 data/
+
+# local agent metadata
+.serena/
+
+# Graphify keeps the deterministic graph/report, not its machine cache or preview.
+graphify-out/cache/
+graphify-out/graph.html
+graphify-out/.graphify_*
+playwright-report/
+test-results/

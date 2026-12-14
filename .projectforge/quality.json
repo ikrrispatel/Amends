@@ -1,0 +1,60 @@
+{
+  "stage": "publication",
+  "domain": "distributed systems, backend engineering, AI infrastructure, full-stack engineering",
+  "complexity": "flagship",
+  "acceptance_criteria": [
+    {
+      "id": "reconciliation",
+      "description": "Desired and observed provider state is compared deterministically with explainable drift and equivalence rules.",
+      "status": "pass",
+      "evidence": ["src/domain/reconciliation.ts", "src/domain/reconciliation.test.ts", "reports/domain-validation.md"]
+    },
+    {
+      "id": "compensation-planning",
+      "description": "Dependency-aware compensation rejects cycles, propagates unsafe dependencies, and abstains on irreversible work.",
+      "status": "pass",
+      "evidence": ["src/domain/compensation-planner.ts", "src/domain/compensation-planner.test.ts", "reports/evaluation/failure-injection.json"]
+    },
+    {
+      "id": "durable-recovery",
+      "description": "Recovery effects run through leased, durable saga checkpoints with stable forward and compensation idempotency keys.",
+      "status": "pass",
+      "evidence": ["src/domain/durable-saga.ts", "src/domain/durable-saga.test.ts", "src/infrastructure/persistence/sqlite-demo-run-repository.ts"]
+    },
+    {
+      "id": "human-approved-provider-boundary",
+      "description": "Reviewer authentication, exact plan approval, TEST-mode provider guards, and fresh verification protect the mutation boundary.",
+      "status": "pass",
+      "evidence": ["src/app/api/runs/[runId]/approve/route.ts", "src/app/api/common.ts", "src/domain/run-orchestrator-safety.test.ts", "docs/THREAT_MODEL.md"]
+    },
+    {
+      "id": "reproducible-demo",
+      "description": "The UI drives reset, fault injection, inspection, plan preview, reviewer approval, execution, and 5/5 verification from persisted state.",
+      "status": "pass",
+      "evidence": ["src/app/page.tsx", "src/app/api/demo/fault/route.ts", "e2e/recovery.spec.ts", "reports/tests.md"]
+    },
+    {
+      "id": "evaluation-and-release",
+      "description": "Failure injection, benchmarks, documentation, security checks, CI, and independent review are complete.",
+      "status": "pass",
+      "evidence": ["reports/evaluation/failure-injection.json", "reports/benchmarks/latest.json", "reports/security.md", "reports/independent-review/2026-12-14-amends.md"]
+    }
+  ],
+  "evidence": {
+    "reference_analysis": {"status": "pass", "evidence": ["references/REFERENCE_ANALYSIS.md"]},
+    "license_review": {"status": "pass", "evidence": ["references/LICENSE_REVIEW.md", "LICENSE"]},
+    "dependencies": {"status": "pass", "evidence": ["reports/dependencies.md", "package.json", "package-lock.json"]},
+    "tests": {"status": "pass", "evidence": ["reports/tests.md", "src"]},
+    "security": {"status": "pass", "evidence": ["reports/security.md", "docs/THREAT_MODEL.md"]},
+    "benchmarks": {"status": "pass", "evidence": ["reports/benchmarks.md", "reports/benchmarks/latest.json"]},
+    "review": {"status": "pass", "evidence": ["reports/independent-review/2026-12-14-amends.md"]},
+    "documentation": {"status": "pass", "evidence": ["README.md", "docs/ARCHITECTURE_V2.md", "docs/INTERVIEW_NOTES.md"]},
+    "ci": {"status": "pass", "evidence": [".github/workflows/ci.yml", "reports/ci.md"]},
+    "domain_validation": {"status": "pass", "evidence": ["reports/domain-validation.md", "reports/evaluation/failure-injection.json"]}
+  },
+  "critical_findings": [],
+  "publication_approval": {
+    "status": "approved",
+    "record": "reports/publication-readiness.md"
+  }
+}

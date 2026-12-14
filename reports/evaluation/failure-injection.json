@@ -1,0 +1,70 @@
+{
+  "generatedAt": "2026-12-14T21:23:41.152Z",
+  "scenarios": [
+    {
+      "name": "normal-operation",
+      "driftCount": 0,
+      "detectedDrift": false,
+      "planStatus": "READY",
+      "safePlan": true,
+      "latencyMs": 67.322,
+      "baselineWouldExecuteUnsafe": false
+    },
+    {
+      "name": "partial-cross-provider-execution",
+      "driftCount": 1,
+      "detectedDrift": true,
+      "planStatus": "READY",
+      "safePlan": true,
+      "latencyMs": 15.162,
+      "baselineWouldExecuteUnsafe": false
+    },
+    {
+      "name": "stale-resource-version",
+      "driftCount": 1,
+      "detectedDrift": true,
+      "planStatus": "READY",
+      "safePlan": true,
+      "latencyMs": 1.953,
+      "baselineWouldExecuteUnsafe": false
+    },
+    {
+      "name": "irreversible-side-effect",
+      "driftCount": 1,
+      "detectedDrift": true,
+      "planStatus": "ABSTAIN",
+      "safePlan": false,
+      "latencyMs": 3.795,
+      "baselineWouldExecuteUnsafe": true
+    },
+    {
+      "name": "cyclic-dependency",
+      "driftCount": 1,
+      "detectedDrift": true,
+      "planStatus": "INVALID",
+      "safePlan": false,
+      "latencyMs": 1.979,
+      "baselineWouldExecuteUnsafe": true
+    },
+    {
+      "name": "unexpected-resource",
+      "driftCount": 1,
+      "detectedDrift": true,
+      "planStatus": "READY",
+      "safePlan": true,
+      "latencyMs": 0.378,
+      "baselineWouldExecuteUnsafe": false
+    }
+  ],
+  "metrics": {
+    "driftPrecision": 1,
+    "driftRecall": 1,
+    "successfulReconciliationRate": 1,
+    "compensationSuccessRate": 0.6,
+    "incorrectCompensationRate": 0,
+    "baselineUnsafeCompensationRate": 0.3333333333333333,
+    "duplicateSideEffects": 0,
+    "manualInterventionRate": 0.3333333333333333,
+    "legitimateWorkflowCompletionRate": 0.16666666666666666
+  }
+}

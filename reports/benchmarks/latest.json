@@ -1,0 +1,68 @@
+{
+  "generatedAt": "2026-12-14T21:23:43.053Z",
+  "node": "v26.15.0",
+  "workload": {
+    "comparison": [
+      10,
+      100,
+      500
+    ],
+    "planning": [
+      10,
+      50,
+      100
+    ],
+    "sagaOperations": 10,
+    "iterations": 30
+  },
+  "comparison": {
+    "10": {
+      "p50Ms": 0.4869,
+      "p95Ms": 19.1017,
+      "p99Ms": 57.4661,
+      "samples": 30
+    },
+    "100": {
+      "p50Ms": 3.8415,
+      "p95Ms": 26.3568,
+      "p99Ms": 30.9822,
+      "samples": 30
+    },
+    "500": {
+      "p50Ms": 13.0465,
+      "p95Ms": 40.3312,
+      "p99Ms": 44.6858,
+      "samples": 30
+    }
+  },
+  "planning": {
+    "10": {
+      "p50Ms": 0.3858,
+      "p95Ms": 5.0791,
+      "p99Ms": 14.194,
+      "samples": 30
+    },
+    "50": {
+      "p50Ms": 2.8725,
+      "p95Ms": 10.5892,
+      "p99Ms": 16.6519,
+      "samples": 30
+    },
+    "100": {
+      "p50Ms": 3.1682,
+      "p95Ms": 15.3311,
+      "p99Ms": 22.5574,
+      "samples": 30
+    }
+  },
+  "sagaExecution": {
+    "p50Ms": 8.3438,
+    "p95Ms": 24.0725,
+    "p99Ms": 49.9451,
+    "samples": 30
+  },
+  "limitations": [
+    "Synthetic in-process workloads on the local host; provider network latency is excluded.",
+    "Percentiles describe this run only and are not production capacity claims."
+  ]
+}
