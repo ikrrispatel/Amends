@@ -1,18 +1,18 @@
 import { z } from 'zod';
 
-import { errorResponse, enforceRateLimit, jsonResponse, resolveUrlRunId, runIdSchema } from '@/app/api/common';
+import { errorResponse, enforceRateLimit, jsonResponse, runIdSchema } from '@/app/api/common';
 import { getDemoRuntime, sanitizeRunSnapshot } from '@/application/demo-api';
 
 const runIdParamSchema = z.object({
   runId: runIdSchema(),
 });
 
-export async function GET(_request: Request, context?: { params?: Promise<{ runId: string }> | { runId: string } }) {
+export async function GET(_request: Request, context: { params: Promise<{ runId: string }> }) {
   const limited = enforceRateLimit(_request);
   if (limited) return limited;
 
   try {
-    const params = context?.params ? await Promise.resolve(context.params) : { runId: await resolveUrlRunId(_request) };
+    const params = await context.params;
     const { runId } = runIdParamSchema.parse(params);
     const runtime = getDemoRuntime();
     const record = await runtime.repository.get(runId);

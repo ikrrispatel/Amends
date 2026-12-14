@@ -4,21 +4,24 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "security:secrets": "node scripts/scan-secrets.mjs",
     "db:migrate": "node --import tsx scripts/db-migrate.ts",
+    "evaluate": "node --import tsx scripts/evaluate.ts",
+    "benchmark": "node --import tsx scripts/benchmark.ts",
+    "test:browser": "playwright test",
     "test": "node --import tsx --test $(find src -type f -name \"*.test.ts\" | sort)"
   },
   "dependencies": {
     "better-sqlite3": "12.11.1",
-    "next": "16.3.5",
+    "next": "16.5.1",
     "postgres": "^3.4.9",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "zod": "4.6.4"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -28,6 +31,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.3.5",
+    "@playwright/test": "1.66.0",
     "tailwindcss": "^4",
     "tsx": "4.23.13",
     "typescript": "^5"

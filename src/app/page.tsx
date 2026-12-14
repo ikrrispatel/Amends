@@ -1,344 +1,154 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { ApplicationStateCard } from '../components/application-state-card';
-import { AuditTimeline } from '../components/audit-timeline';
-import { MismatchTable } from '../components/mismatch-table';
-import { RecoveryPlan } from '../components/recovery-plan';
-import { VerificationChecks } from '../components/verification-checks';
-import type {
-  ApplicationCardData,
-  AuditEventData,
-  MismatchData,
-  RecoveryActionData,
-  VerificationCheckData,
-} from '../components/demo-types';
+import { useState } from 'react';
 
-type DemoStage = 'fault' | 'baseline' | 'inspected' | 'approved' | 'verified';
+type RunSnapshot = {
+  runId: string;
+  runCode: string | null;
+  currentState: string;
+  exposureCents: number;
+  instruction: string | null;
+  normalizedSnapshots: {
+    stripe: { unitAmountCents: number; quantity: number; status: string; readAt: string } | null;
+    notion: { scope: string; existingPriceCents: number; newCustomerPriceCents: number; readAt: string } | null;
+    slack: { originalInstructionAvailable: boolean; currentRunCode: string | null; recoveryReceiptExists: boolean; readAt: string } | null;
+  };
+  mismatches: Array<{ provider: string; kind: string; expected: Record<string, unknown>; actual: Record<string, unknown> }>;
+  plan: { expiresAt: string; actions: Array<{ actionId: string; type: string }> } | null;
+  verification: { passes: boolean; checks: Array<{ passed: boolean; detail: string }> } | null;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  executedActionIds: string[];
+  auditTrail: Array<{ sequence: number; event: string; detail: string; at: string }>;
+  sanitizedFailure: { code: string; message?: string; provider?: string } | null;
+};
 
-const applications: ApplicationCardData[] = [
-  {
-    name: 'Stripe',
-    status: 'mismatch',
-    description: 'Northstar subscription and grandfathered price',
-    lastReadAt: 'just now',
-    fields: [
-      { label: 'Northstar price', expected: '$99 / seat', actual: '$129 / seat', matches: false },
-      { label: 'Subscription', expected: 'Active · 87 seats', actual: 'Active · 87 seats', matches: true },
-    ],
-  },
-  {
-    name: 'Notion',
-    status: 'mismatch',
-    description: 'Pro 2027 pricing policy',
-    lastReadAt: 'just now',
-    fields: [
-      { label: 'Customer scope', expected: 'New customers only', actual: 'All customers', matches: false },
-      { label: 'New-customer price', expected: '$129 / seat', actual: '$129 / seat', matches: true },
-    ],
-  },
-  {
-    name: 'Slack',
-    status: 'healthy',
-    description: 'Instruction and approval evidence',
-    lastReadAt: 'just now',
-    fields: [
-      { label: 'Instruction', expected: 'Available', actual: 'Available', matches: true },
-      { label: 'Fault message', expected: 'Recorded as evidence', actual: 'Recorded as evidence', matches: true },
-    ],
-  },
-];
+const runCode = 'AMN-2027-0042';
 
-const mismatches: MismatchData[] = [
-  { application: 'Stripe', field: 'Northstar price', expected: '$99 / seat', actual: '$129 / seat', impact: '+$2,610 / month' },
-  { application: 'Notion', field: 'Customer scope', expected: 'New customers only', actual: 'All customers', impact: 'Policy violation' },
-];
+function money(cents: number): string { return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100); }
+function titleFor(action: string): string { return action.replaceAll('_', ' ').toLowerCase().replace(/(^| )\w/g, (letter) => letter.toUpperCase()); }
+function value(item: unknown): string { return typeof item === 'number' && item > 100 ? money(item) : String(item ?? '—'); }
 
-const actions: RecoveryActionData[] = [
-  { order: 1, title: 'Restore Stripe grandfathered price', description: 'Set Northstar to $99 per seat and preserve the active quantity of 87.', risk: 'medium', reversibility: 'Compensating update; no new invoice or proration', status: 'pending' },
-  { order: 2, title: 'Restore Notion pricing policy', description: 'Set scope to new customers only while retaining $99 existing and $129 new pricing.', risk: 'low', reversibility: 'Compensating update to the named synthetic page', status: 'pending' },
-  { order: 3, title: 'Post Slack recovery receipt', description: 'Record the approved run code and verified result in the synthetic channel.', risk: 'low', reversibility: 'Communication is not presented as undoable', status: 'pending' },
-];
-
-const checks: VerificationCheckData[] = [
-  { label: 'Northstar is active at 9,900 cents', detail: 'Waiting for recovery execution', status: 'pending' },
-  { label: 'Quantity remains exactly 87', detail: 'Waiting for fresh Stripe reread', status: 'pending' },
-  { label: 'Notion scope is new_customers_only', detail: 'Waiting for fresh Notion reread', status: 'pending' },
-  { label: 'Notion prices are 9,900 and 12,900 cents', detail: 'Waiting for fresh Notion reread', status: 'pending' },
-  { label: 'Exactly one current-run Slack receipt exists', detail: 'Waiting for approved receipt', status: 'pending' },
-];
-
-const events: AuditEventData[] = [
-  { timestamp: '10:42:01', title: 'Fault injected', detail: 'Synthetic Stripe and Notion state diverged while provider calls reported success.', tone: 'danger' },
-  { timestamp: '10:42:06', title: 'Inspection complete', detail: 'Two business mismatches found; exposure calculated as $2,610 per month at risk.', tone: 'warning' },
-  { timestamp: '10:42:10', title: 'Approval requested', detail: 'Waiting for the configured approver to reply with the exact run command.', tone: 'warning' },
-];
+async function responseJson<T>(response: Response): Promise<T> {
+  const payload = await response.json() as T & { error?: { message?: string } };
+  if (!response.ok) throw new Error(payload.error?.message ?? 'Request failed.');
+  return payload;
+}
 
 export default function HomePage() {
-  const [stage, setStage] = useState<DemoStage>('fault');
-  const [liveStatus, setLiveStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [liveMessage, setLiveMessage] = useState('Reading Slack and Notion…');
-  const [approvalMessage, setApprovalMessage] = useState('');
-  const [isRequestingApproval, setIsRequestingApproval] = useState(false);
-  const [runId, setRunId] = useState<string | null>(null);
-  const [isInspecting, setIsInspecting] = useState(false);
-  const [isCheckingApproval, setIsCheckingApproval] = useState(false);
-  const [isRecovering, setIsRecovering] = useState(false);
-  const isBaseline = stage === 'baseline';
-  const isVerified = stage === 'verified';
+  const [run, setRun] = useState<RunSnapshot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('No recovery run is active. Start the synthetic TEST-mode workflow to inspect actual provider state.');
+  const [error, setError] = useState<string | null>(null);
+  const [reviewerToken, setReviewerToken] = useState('');
 
-  useEffect(() => {
-    let cancelled = false;
-    async function loadLiveEvidence() {
-      try {
-        const [slackResponse, notionResponse] = await Promise.all([
-          fetch('/api/slack/instruction', { cache: 'no-store' }),
-          fetch('/api/notion/policy', { cache: 'no-store' }),
-        ]);
-        const slack = await slackResponse.json() as { instruction?: { text?: string }; error?: string };
-        const notion = await notionResponse.json() as { policy?: { scope?: string }; error?: string };
-        if (!slackResponse.ok || !notionResponse.ok) {
-          throw new Error(slack.error || notion.error || 'Provider evidence could not be loaded.');
-        }
-        if (!cancelled) {
-          setLiveStatus('ready');
-          setLiveMessage(`Live evidence loaded · Slack instruction and Notion policy available${slack.instruction?.text ? '' : ' (instruction text unavailable)'}`);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setLiveStatus('error');
-          setLiveMessage(error instanceof Error ? error.message : 'Provider evidence could not be loaded.');
-        }
-      }
-    }
-    loadLiveEvidence();
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    const elements = document.querySelectorAll<HTMLElement>('.reveal-on-scroll');
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => entry.target.classList.toggle('is-visible', entry.isIntersecting));
-    }, { threshold: 0.12, rootMargin: '0px 0px -7% 0px' });
-    elements.forEach((element) => observer.observe(element));
-    return () => observer.disconnect();
-  }, []);
-
-  async function requestApproval() {
-    setIsRequestingApproval(true);
-    setApprovalMessage('Posting approval request to Slack…');
-    try {
-      const response = await fetch('/api/slack/approval-request?runCode=AMN-2027-0042', { method: 'POST' });
-      const result = await response.json() as { message?: string; error?: string };
-      if (!response.ok) throw new Error(result.error || 'Slack approval request failed.');
-      setApprovalMessage(result.message || 'Approval request posted. Reply in Slack with the exact command.');
-      setStage('inspected');
-    } catch (error) {
-      setApprovalMessage(error instanceof Error ? error.message : 'Slack approval request failed.');
-    } finally {
-      setIsRequestingApproval(false);
-    }
+  async function refresh(runId: string): Promise<RunSnapshot> {
+    const result = await responseJson<{ run: RunSnapshot }>(await fetch(`/api/runs/${runId}`, { cache: 'no-store' }));
+    setRun(result.run);
+    return result.run;
   }
 
-  async function inspectLiveState() {
-    setIsInspecting(true);
-    setLiveMessage('Creating a guarded run and inspecting the canonical application state…');
+  async function startRun() {
+    setBusy(true); setError(null); setMessage('Creating a durable run and reading all three TEST-mode providers…');
     try {
-      const nextRunId = runId ?? `team-c-${Date.now()}`;
-      let currentState: string | undefined;
-      if (!runId) {
-        const created = await fetch('/api/runs', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ runId: nextRunId, runCode: 'AMN-2027-0042' }),
-        });
-        if (!created.ok) throw new Error('The guarded run could not be created.');
-        const createdResult = await created.json() as { run?: { currentState?: string } };
-        currentState = createdResult.run?.currentState;
-        setRunId(nextRunId);
-      } else {
-        const inspected = await fetch(`/api/runs/${nextRunId}/inspect`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-        });
-        if (!inspected.ok) throw new Error('The canonical inspection failed.');
-        const inspectedResult = await inspected.json() as { run?: { currentState?: string } };
-        currentState = inspectedResult.run?.currentState;
-      }
-      if (currentState !== 'MISMATCH_FOUND') {
-        throw new Error(`Canonical inspection completed with state ${currentState || 'UNKNOWN'}, not MISMATCH_FOUND.`);
-      }
-      setStage('inspected');
-      setLiveStatus('ready');
-      setLiveMessage(`Canonical run ${nextRunId} inspected successfully: mismatch found and approval can proceed.`);
-    } catch (error) {
-      setLiveStatus('error');
-      setLiveMessage(error instanceof Error ? error.message : 'Inspection failed.');
-    } finally {
-      setIsInspecting(false);
-    }
+      const id = `run-${Date.now()}`;
+      const result = await responseJson<{ run: { runId: string } }>(await fetch('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId: id, runCode }) }));
+      await refresh(result.run.runId);
+      setMessage('Inspection complete. The view below is populated from the persisted run snapshot.');
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Inspection failed.'); }
+    finally { setBusy(false); }
   }
 
-  async function checkSlackApproval() {
-    if (!runId) {
-      setApprovalMessage('Inspect the live state first to create a guarded run.');
-      return;
-    }
-    setIsCheckingApproval(true);
-    setApprovalMessage('Checking Slack for the exact approver command…');
-    try {
-      const approvalResponse = await fetch('/api/slack/approval?runCode=AMN-2027-0042', { cache: 'no-store' });
-      const approval = await approvalResponse.json() as { approved?: boolean; error?: string };
-      if (!approvalResponse.ok) throw new Error(approval.error || 'Slack approval status unavailable.');
-      if (!approval.approved) {
-        setApprovalMessage('No valid approval found yet. The configured approver must send APPROVE AMN-2027-0042 in Slack.');
-        return;
-      }
-      const response = await fetch(`/api/runs/${runId}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ runCode: 'AMN-2027-0042', approvedBy: 'U_APPROVER', approvalMessage: 'APPROVE AMN-2027-0042' }),
-      });
-      const result = await response.json() as { error?: { message?: string }; run?: { currentState?: string } };
-      if (!response.ok) throw new Error(result.error?.message || 'Canonical approval failed.');
-      setStage('approved');
-      setApprovalMessage(`Approval verified. Run state: ${result.run?.currentState || 'APPROVAL_GRANTED'}.`);
-    } catch (error) {
-      setApprovalMessage(error instanceof Error ? error.message : 'Approval check failed.');
-    } finally {
-      setIsCheckingApproval(false);
-    }
+  async function createPlan() {
+    if (!run) return;
+    setBusy(true); setError(null); setMessage('Building a dependency-aware compensation preview bound to the inspected state…');
+    try { await responseJson(await fetch(`/api/runs/${run.runId}/plan`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runCode }) })); await refresh(run.runId); setMessage('Plan preview is ready. Nothing has been mutated.'); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Plan creation failed.'); }
+    finally { setBusy(false); }
   }
 
-  async function executeAndVerify() {
-    if (!runId || stage !== 'approved') return;
-    setIsRecovering(true);
-    setApprovalMessage('Executing the allowlisted recovery and running fresh verification…');
-    try {
-      const response = await fetch(`/api/runs/${runId}/recover`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      const result = await response.json() as { error?: { message?: string }; run?: { currentState?: string } };
-      if (!response.ok) throw new Error(result.error?.message || 'Recovery verification failed.');
-      setStage('verified');
-      setApprovalMessage(`Recovery complete. Run state: ${result.run?.currentState || 'VERIFIED'}.`);
-    } catch (error) {
-      setApprovalMessage(error instanceof Error ? error.message : 'Recovery verification failed.');
-    } finally {
-      setIsRecovering(false);
-    }
+  async function approvePlan() {
+    if (!run) return;
+    if (!reviewerToken.trim()) { setError('Enter the configured local reviewer token before approving.'); return; }
+    setBusy(true); setError(null); setMessage('Recording the exact human approval against the current plan hash…');
+    try { await responseJson(await fetch(`/api/runs/${run.runId}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-amends-reviewer-token': reviewerToken.trim() }, body: JSON.stringify({ runCode, approvalMessage: `APPROVE ${runCode}` }) })); await refresh(run.runId); setMessage('Configured reviewer approval recorded. Recovery remains a separate explicit action.'); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Approval failed.'); }
+    finally { setBusy(false); }
   }
 
-  const displayedApplications = applications.map((application) => {
-    if (application.name === 'Stripe') {
-      return {
-        ...application,
-        status: isBaseline || isVerified ? 'healthy' as const : 'mismatch' as const,
-        fields: application.fields.map((field) => field.label === 'Northstar price'
-          ? { ...field, actual: isBaseline || isVerified ? field.expected : '$129 / seat', matches: isBaseline || isVerified }
-          : field),
-      };
-    }
-    if (application.name === 'Notion') {
-      return {
-        ...application,
-        status: isBaseline || isVerified ? 'healthy' as const : 'mismatch' as const,
-        fields: application.fields.map((field) => field.label === 'Customer scope'
-          ? { ...field, actual: isBaseline || isVerified ? field.expected : 'All customers', matches: isBaseline || isVerified }
-          : field),
-      };
-    }
-    return application;
-  });
+  async function recover() {
+    if (!run) return;
+    setBusy(true); setError(null); setMessage('Executing checkpointed compensations and verifying fresh provider rereads…');
+    try { await responseJson(await fetch(`/api/runs/${run.runId}/recover`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })); await refresh(run.runId); setMessage('Recovery finished. The final state and verification checks below are live persisted evidence.'); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Recovery failed.'); await refresh(run.runId).catch(() => undefined); }
+    finally { setBusy(false); }
+  }
 
-  const displayedActions = actions.map((action) => ({
-    ...action,
-    status: isVerified ? 'complete' as const : stage === 'approved' ? 'pending' as const : 'pending' as const,
-  }));
-  const displayedChecks = checks.map((check) => ({
-    ...check,
-    status: isVerified ? 'pass' as const : 'pending' as const,
-    detail: isVerified ? 'Fresh reread confirmed' : check.detail,
-  }));
-  const displayedEvents = isVerified
-    ? [...events, { timestamp: '10:42:18', title: 'Recovery verified', detail: 'All five deterministic checks pass after a fresh reread.', tone: 'success' as const }]
-    : events;
+  async function reset() {
+    setBusy(true); setError(null);
+    try { await responseJson(await fetch('/api/demo/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowReset: true }) })); setRun(null); setMessage('TEST world reset to the expected baseline. Inject the synthetic fault before inspection.'); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Reset failed.'); }
+    finally { setBusy(false); }
+  }
+
+  async function injectFault() {
+    setBusy(true); setError(null);
+    try { await responseJson(await fetch('/api/demo/fault', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowFault: true }) })); setRun(null); setMessage('Synthetic successful-but-wrong provider state injected. Start inspection to classify it.'); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Fault injection failed.'); }
+    finally { setBusy(false); }
+  }
+
+  const stripe = run?.normalizedSnapshots.stripe;
+  const notion = run?.normalizedSnapshots.notion;
+  const slack = run?.normalizedSnapshots.slack;
 
   return (
-    <main className="amends-shell min-h-screen px-5 py-5 sm:px-8 lg:px-12">
+    <main className="amends-shell min-h-screen px-5 py-8 text-[#171717] sm:px-10 lg:px-16">
       <div className="mx-auto max-w-7xl">
-        <nav className="template-panel reveal-on-scroll mb-12 flex items-center justify-between px-5 py-3 sm:px-7" aria-label="Primary navigation">
-          <div className="flex items-center gap-3">
-            <span className="rounded-full bg-slate-950 px-3 py-1.5 text-xs font-bold tracking-[0.16em] text-white">AMENDS</span>
-            <span className="hidden text-xs font-medium text-slate-500 sm:inline">Outcome assurance platform</span>
-          </div>
-          <div className="hidden items-center gap-8 text-sm text-slate-600 md:flex">
-            <a className="transition-colors hover:text-slate-950" href="#evidence">Evidence</a>
-            <a className="transition-colors hover:text-slate-950" href="#recovery">Recovery</a>
-            <a className="transition-colors hover:text-slate-950" href="#audit">Audit trail</a>
-          </div>
-          <span className="template-pill bg-lime-100 px-3 py-1.5 text-xs font-semibold text-lime-900">Live demo · TEST</span>
-        </nav>
-
-        <header className="reveal-on-scroll flex flex-wrap items-end justify-between gap-8 border-b border-black/15 pb-10">
+        <header className="flex flex-col gap-6 border-b border-black/15 pb-8 md:flex-row md:items-end md:justify-between">
           <div>
-            <p className="mb-5 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">IntentLock / Recovery workspace</p>
-            <h1 className="amends-display max-w-4xl text-5xl leading-[0.92] text-slate-950 sm:text-7xl lg:text-8xl">Make every change <span className="relative inline-block"><span className="relative z-10">provable.</span><span className="absolute inset-x-0 bottom-1 -z-0 h-3 bg-lime-300 sm:h-5" /></span></h1>
-            <p className="mt-6 max-w-2xl text-base leading-7 text-slate-600 sm:text-lg">Pricing rollout incident. Every provider call succeeded; the combined business outcome still violated the original instruction.</p>
+            <p className="mb-3 text-xs font-bold uppercase tracking-[0.28em] text-[#62605b]">AMENDS / RECOVERY CONTROL</p>
+            <h1 className="amends-display max-w-3xl text-5xl leading-[0.95] sm:text-7xl">State drift deserves an explanation before it gets a mutation.</h1>
+            <p className="mt-5 max-w-2xl text-base leading-7 text-[#62605b]">A deterministic reconciliation and compensation runtime for cross-provider workflows. The default path is a labeled local simulation with durable SQLite checkpoints.</p>
           </div>
-          <div className="template-pill border-red-300 bg-red-50 px-5 py-4 text-right">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-red-700">Run status</p>
-            <p className={`mt-1 text-lg font-bold ${isBaseline ? 'text-emerald-800' : isVerified ? 'text-emerald-800' : 'text-red-800'}`}>
-              {isBaseline ? 'BASELINE READY' : isVerified ? 'VERIFIED 5/5' : 'MISMATCH FOUND'}
-            </p>
-            <p className="mt-1 text-xs text-red-700">Run AMN-2027-0042</p>
+          <div className="flex gap-3">
+            <button className="template-pill px-4 py-2 text-sm font-semibold" disabled={busy} onClick={reset}>Reset baseline</button>
+            <button className="template-pill px-4 py-2 text-sm font-semibold" disabled={busy} onClick={injectFault}>Inject fault</button>
+            <button className="premium-action rounded-full bg-[#d9ff51] px-5 py-3 text-sm font-bold" disabled={busy} onClick={startRun}>{busy ? 'Working…' : 'Start inspection'}</button>
           </div>
         </header>
 
-        <section className="template-panel reveal-on-scroll mt-7 p-4 sm:p-5" aria-label="Recovery controls">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="mr-2 text-sm font-semibold text-slate-700">Recovery workflow</span>
-            <button className="premium-action template-pill bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50" disabled={
-              liveStatus === 'loading' ||
-              isInspecting ||
-              stage === 'inspected' ||
-              stage === 'approved' ||
-              stage === 'verified'
-            } onClick={inspectLiveState}>{isInspecting ? 'Inspecting…' : 'Inspect live state'}</button>
-            <button className="premium-action template-pill bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50" disabled={liveStatus !== 'ready' || isRequestingApproval} onClick={requestApproval}>{isRequestingApproval ? 'Requesting…' : 'Request approval in Slack'}</button>
-            <button className="premium-action template-pill bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 disabled:cursor-not-allowed disabled:opacity-50" disabled={!runId || isCheckingApproval} onClick={checkSlackApproval}>{isCheckingApproval ? 'Checking…' : 'Check Slack approval'}</button>
-            <button className="premium-action template-pill bg-lime-300 px-4 py-2.5 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50" disabled={!runId || stage !== 'approved' || isRecovering} onClick={executeAndVerify}>{isRecovering ? 'Verifying…' : 'Execute & verify'}</button>
-            <button className="premium-action template-pill bg-transparent px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-white" onClick={() => window.location.reload()}>Reload evidence</button>
-            <span className="ml-auto text-xs font-medium text-slate-500">Stage: {stage}</span>
-          </div>
-          <p className={`mt-3 text-sm ${liveStatus === 'error' ? 'text-red-700' : liveStatus === 'ready' ? 'text-emerald-700' : 'text-slate-500'}`} role="status">{liveMessage}</p>
-          {approvalMessage && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800" role="status">{approvalMessage}</p>}
-          <p className="mt-2 text-xs text-slate-500">Recovery executes only after exact Slack approval and is independently verified by fresh provider rereads.</p>
+        <section className="grid gap-4 py-8 md:grid-cols-[1.5fr_1fr_1fr]">
+          <div className="template-panel p-6"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#62605b]">Runtime status</p><p className="mt-3 text-2xl font-semibold">{run?.currentState ?? 'IDLE'}</p><p className="mt-2 text-sm leading-6 text-[#62605b]" role={error ? 'alert' : undefined} aria-live={error ? 'assertive' : 'polite'}>{error ?? message}</p></div>
+          <div className="template-panel p-6"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#62605b]">Exposure</p><p className="mt-3 text-2xl font-semibold">{run ? money(run.exposureCents) : '—'}</p><p className="mt-2 text-sm text-[#62605b]">Derived from actual Stripe reread versus desired state.</p></div>
+          <div className="template-panel p-6"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#62605b]">Approval</p><p className="mt-3 text-2xl font-semibold">{run?.approvedBy ?? 'Not granted'}</p><p className="mt-2 text-sm text-[#62605b]">Plan-hash and expiry bound.</p></div>
         </section>
 
-        <section id="evidence" className="template-panel reveal-on-scroll mt-10 p-6 sm:p-8">
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Original Slack instruction</p>
-          <blockquote className="amends-display mt-5 max-w-5xl border-l-4 border-slate-950 pl-5 text-2xl leading-tight text-slate-800 sm:text-3xl">“Launch the Pro 2027 plan at $129 per seat for new customers only. Northstar and every existing enterprise customer stay grandfathered at $99 per seat. Update our pricing policy and confirm when complete.”</blockquote>
-        </section>
+        {run ? <>
+          <section className="template-panel mb-4 p-6"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#62605b]">Original Slack instruction</p><p className="mt-3 max-w-4xl text-base leading-7">{run.instruction ?? 'Instruction evidence unavailable; manual review required.'}</p></section>
+          <section className="grid gap-4 md:grid-cols-3">
+            <ProviderCard name="Stripe" state={stripe ? `${money(stripe.unitAmountCents)} · ${stripe.quantity} seats · ${stripe.status}` : 'No snapshot'} detail={stripe?.readAt} drift={run.mismatches.some((item) => item.provider === 'Stripe')} />
+            <ProviderCard name="Notion" state={notion ? `${notion.scope} · existing ${money(notion.existingPriceCents)} · new ${money(notion.newCustomerPriceCents)}` : 'No snapshot'} detail={notion?.readAt} drift={run.mismatches.some((item) => item.provider === 'Notion')} />
+            <ProviderCard name="Slack" state={slack ? `instruction ${slack.originalInstructionAvailable ? 'available' : 'missing'} · receipt ${slack.recoveryReceiptExists ? 'recorded' : 'pending'}` : 'No snapshot'} detail={slack?.readAt} drift={false} />
+          </section>
 
-        <div className="mt-8 grid gap-5 lg:grid-cols-3">
-          {displayedApplications.map((application) => <ApplicationStateCard application={application} key={application.name} />)}
-        </div>
+          <section className="grid gap-4 py-4 lg:grid-cols-2">
+            <div className="template-panel p-6"><div className="flex items-center justify-between"><h2 className="text-xl font-semibold">Detected drift</h2><span className="template-pill px-3 py-1 text-xs font-bold">{run.mismatches.length} findings</span></div><div className="mt-5 space-y-3">{run.mismatches.length ? run.mismatches.map((mismatch) => <div className="rounded-xl border border-black/10 bg-white/60 p-4" key={`${mismatch.provider}-${mismatch.kind}`}><div className="flex justify-between gap-4"><strong>{mismatch.provider}</strong><span className="text-xs font-bold uppercase text-[#a04d35]">{mismatch.kind}</span></div><p className="mt-2 text-sm text-[#62605b]">Expected {Object.entries(mismatch.expected).map(([key, item]) => `${key}: ${value(item)}`).join(' · ')}</p><p className="text-sm text-[#62605b]">Observed {Object.entries(mismatch.actual).map(([key, item]) => `${key}: ${value(item)}`).join(' · ')}</p></div>) : <p className="text-sm text-[#62605b]">No drift has been classified.</p>}</div></div>
+            <div className="template-panel p-6"><div className="flex items-center justify-between"><h2 className="text-xl font-semibold">Compensation plan</h2><span className="template-pill px-3 py-1 text-xs font-bold">{run.plan ? 'previewed' : 'not created'}</span></div>{run.plan ? <><ol className="mt-5 space-y-3">{run.plan.actions.map((action, index) => <li className="flex items-start gap-3 rounded-xl border border-black/10 bg-white/60 p-4" key={action.actionId}><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#171717] text-xs font-bold text-white">{index + 1}</span><div><strong className="text-sm">{titleFor(action.type)}</strong><p className="mt-1 text-xs text-[#62605b]">{run.executedActionIds.includes(action.actionId) ? 'Checkpoint complete' : 'Awaiting execution'} · {action.actionId}</p></div></li>)}</ol><p className="mt-4 text-xs text-[#62605b]">Expires {new Date(run.plan.expiresAt).toLocaleString()}</p></> : <p className="mt-5 text-sm text-[#62605b]">Preview the plan after inspection. The preview does not mutate providers.</p>}</div>
+          </section>
 
-        <div id="recovery" className="mt-10 grid gap-8 xl:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.6fr)]">
-          <div id="audit" className="space-y-8">
-            <MismatchTable mismatches={isBaseline || isVerified ? [] : mismatches} exposureCents={isBaseline || isVerified ? 0 : 261000} />
-            <RecoveryPlan actions={displayedActions} expiresAt="Today at 10:47:10" runCode="AMN-2027-0042" />
-          </div>
-          <div className="space-y-8">
-            <VerificationChecks checks={displayedChecks} />
-            <AuditTimeline events={displayedEvents} />
-          </div>
-        </div>
+          <section className="grid gap-4 pb-4 lg:grid-cols-[1fr_1.2fr]">
+            <div className="template-panel p-6"><h2 className="text-xl font-semibold">Human boundary</h2><p className="mt-3 text-sm leading-6 text-[#62605b]">The local TEST reviewer token is required server-side; the actor is derived from configuration, not from the browser. The approval command is exact: <code>APPROVE {runCode}</code>.</p><label className="mt-4 block text-sm font-semibold" htmlFor="reviewer-token">Configured reviewer token</label><input id="reviewer-token" aria-label="Configured reviewer token" className="mt-2 w-full rounded-xl border border-black/20 bg-white px-4 py-3 text-sm" type="password" value={reviewerToken} onChange={(event) => setReviewerToken(event.target.value)} placeholder="Set AMENDS_REVIEWER_TOKEN or use local TEST token" /><div className="mt-5 flex flex-wrap gap-3"><button className="premium-action rounded-full bg-[#171717] px-5 py-3 text-sm font-bold text-white" disabled={busy || run.currentState !== 'MISMATCH_FOUND'} onClick={createPlan}>Preview plan</button><button className="premium-action rounded-full bg-[#d9ff51] px-5 py-3 text-sm font-bold" disabled={busy || run.currentState !== 'APPROVAL_PENDING'} onClick={approvePlan}>Record reviewer approval</button><button className="premium-action rounded-full border border-black/20 bg-white px-5 py-3 text-sm font-bold" disabled={busy || run.currentState !== 'APPROVED'} onClick={recover}>Execute and verify</button></div></div>
+            <div className="template-panel p-6"><h2 className="text-xl font-semibold">Verification {run.verification ? `· ${run.verification.checks.filter((check) => check.passed).length}/5 passed` : ''}</h2>{run.verification ? <div className="mt-4 grid gap-3 sm:grid-cols-2">{run.verification.checks.map((check, index) => <div className="rounded-xl border border-black/10 bg-white/60 p-4" key={`${check.detail}-${index}`}><p className="text-sm font-semibold">{check.passed ? '✓' : '○'} {check.detail}</p></div>)}</div> : <p className="mt-4 text-sm text-[#62605b]">Fresh provider rereads will appear here after execution.</p>}</div>
+          </section>
+
+          <section className="template-panel mb-8 p-6"><div className="flex items-center justify-between"><h2 className="text-xl font-semibold">Audit trail</h2><span className="text-xs uppercase tracking-[0.18em] text-[#62605b]">persisted checkpoints</span></div><div className="mt-5 space-y-3">{run.auditTrail.map((entry) => <div className="grid gap-2 border-l-2 border-[#d9ff51] pl-4 sm:grid-cols-[150px_180px_1fr]" key={entry.sequence}><time className="text-xs text-[#62605b]">{new Date(entry.at).toLocaleTimeString()}</time><strong className="text-sm">{entry.event}</strong><span className="text-sm text-[#62605b]">{entry.detail}</span></div>)}</div></section>
+        </> : <section className="template-panel p-12 text-center"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#62605b]">Empty state</p><h2 className="amends-display mt-4 text-4xl">Inspect the TEST world to begin.</h2><p className="mx-auto mt-4 max-w-xl text-sm leading-6 text-[#62605b]">The dashboard intentionally starts without fabricated metrics. Every card, mismatch, checkpoint, and verification result is rendered only after the application creates and persists a run.</p></section>}
       </div>
     </main>
   );
+}
+
+function ProviderCard({ name, state, detail, drift }: { name: string; state: string; detail?: string; drift: boolean }) {
+  return <div className="template-panel p-6"><div className="flex items-center justify-between"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#62605b]">{name}</p><span className={`template-pill px-3 py-1 text-xs font-bold ${drift ? 'bg-[#ffe0d8]' : 'bg-[#e9f7cc]'}`}>{drift ? 'drift' : 'observed'}</span></div><p className="mt-4 break-words text-lg font-semibold">{state}</p><p className="mt-3 text-xs text-[#62605b]">{detail ? new Date(detail).toLocaleString() : 'not read'}</p></div>;
 }

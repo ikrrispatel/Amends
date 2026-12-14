@@ -1,18 +1,23 @@
 import { z } from 'zod';
 
-import { errorResponse, enforceRateLimit, jsonResponse, resolveUrlRunId, routeFailureResponse, runIdSchema } from '@/app/api/common';
-import { ApproveRunBodySchema, getDemoRuntime, sanitizeRunSnapshot } from '@/application/demo-api';
+import { errorResponse, enforceRateLimit, jsonResponse, routeFailureResponse, runIdSchema } from '@/app/api/common';
+import { ApproveRunBodySchema, getDemoRuntime, localReviewerToken, sanitizeRunSnapshot } from '@/application/demo-api';
 
 const runIdParamSchema = z.object({
   runId: runIdSchema(),
 });
 
-export async function POST(request: Request, context?: { params?: Promise<{ runId: string }> | { runId: string } }) {
+export async function POST(request: Request, context: { params: Promise<{ runId: string }> }) {
   const limited = enforceRateLimit(request);
   if (limited) return limited;
 
+  const expectedReviewerToken = process.env.AMENDS_REVIEWER_TOKEN ?? (process.env.NODE_ENV === 'production' ? '' : localReviewerToken());
+  if (!expectedReviewerToken || request.headers.get('x-amends-reviewer-token') !== expectedReviewerToken) {
+    return errorResponse(401, 'APPROVER_AUTH_REQUIRED', 'A configured reviewer token is required for approval.');
+  }
+
   try {
-    const params = context?.params ? await Promise.resolve(context.params) : { runId: await resolveUrlRunId(request, context) };
+    const params = await context.params;
     const { runId } = runIdParamSchema.parse(params);
     const body = await request.json();
     const parsed = ApproveRunBodySchema.parse(body);
@@ -23,7 +28,7 @@ export async function POST(request: Request, context?: { params?: Promise<{ runI
       await runtime.orchestrator.createApprovalPlan(runId, parsed.runCode);
     }
 
-    const record = await runtime.orchestrator.approveRun(runId, parsed.runCode, parsed.approvedBy, parsed.approvalMessage);
+    const record = await runtime.orchestrator.approveRun(runId, parsed.runCode, runtime.approverUserId, parsed.approvalMessage);
     if (record.currentState === 'APPROVAL_DENIED' || record.currentState === 'PLAN_EXPIRED' || record.currentState === 'MANUAL_REVIEW') {
       return routeFailureResponse(record, 'APPROVAL_FAILED');
     }

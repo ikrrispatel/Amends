@@ -7,9 +7,11 @@ import { POST as inspectRunRoute } from './runs/[runId]/inspect/route';
 import { POST as approveRunRoute } from './runs/[runId]/approve/route';
 import { POST as recoverRunRoute } from './runs/[runId]/recover/route';
 import { POST as resetDemoRoute } from './demo/reset/route';
-import { createDemoApiRuntime, DEMO_APPROVER_USER_ID, setDemoRuntime } from '@/application/demo-api';
+import { POST as slackApprovalRequestRoute } from './slack/approval-request/route';
+import { createDemoApiRuntime, DEMO_APPROVER_USER_ID, localReviewerToken, setDemoRuntime } from '@/application/demo-api';
 
 const makeRequest = (url: string, init?: RequestInit) => new Request(`http://localhost${url}`, init);
+const routeContext = (runId: string) => ({ params: Promise.resolve({ runId }) });
 
 describe('API controller layer', () => {
   it('malformed body is rejected with 400', async () => {
@@ -39,6 +41,11 @@ describe('API controller layer', () => {
     assert.equal(res.status, 429);
   });
 
+  it('live Slack mutation bridge is disabled by default', async () => {
+    const res = await slackApprovalRequestRoute(makeRequest('/api/slack/approval-request?runCode=RUN-1', { method: 'POST' }));
+    assert.equal(res.status, 503);
+  });
+
   it('recovery before approval is rejected', async () => {
     const runtime = createDemoApiRuntime();
     setDemoRuntime(runtime);
@@ -50,11 +57,11 @@ describe('API controller layer', () => {
     }));
     assert.equal(created.status, 201);
 
-    const res = await recoverRunRoute(makeRequest('/api/runs/run-before-approval/recover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+    const res = await recoverRunRoute(makeRequest('/api/runs/run-before-approval/recover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }), routeContext('run-before-approval'));
     assert.equal(res.status, 400);
   });
 
-  it('wrong approver is rejected', async () => {
+  it('approval requires a reviewer token and does not accept a client actor', async () => {
     const runtime = createDemoApiRuntime();
     setDemoRuntime(runtime);
 
@@ -64,10 +71,10 @@ describe('API controller layer', () => {
     const res = await approveRunRoute(makeRequest('/api/runs/run-wrong-approver/approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ runCode: 'RUN-1', approvedBy: 'U_OTHER', approvalMessage: 'APPROVE RUN-1' }),
-    }));
+      body: JSON.stringify({ runCode: 'RUN-1', approvalMessage: 'APPROVE RUN-1' }),
+    }), routeContext('run-wrong-approver'));
 
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 401);
   });
 
   it('valid approval is accepted', async () => {
@@ -79,9 +86,9 @@ describe('API controller layer', () => {
 
     const res = await approveRunRoute(makeRequest('/api/runs/run-valid-approve/approve', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ runCode: 'RUN-1', approvedBy: DEMO_APPROVER_USER_ID, approvalMessage: 'APPROVE RUN-1' }),
-    }));
+      headers: { 'Content-Type': 'application/json', 'x-amends-reviewer-token': localReviewerToken() },
+      body: JSON.stringify({ runCode: 'RUN-1', approvalMessage: 'APPROVE RUN-1' }),
+    }), routeContext('run-valid-approve'));
 
     assert.equal(res.status, 200);
     const body = await res.json();
@@ -97,7 +104,7 @@ describe('API controller layer', () => {
     await runtime.orchestrator.approveRun('run-duplicate-recovery', 'RUN-1', DEMO_APPROVER_USER_ID, 'APPROVE RUN-1');
     await runtime.orchestrator.executeRecovery('run-duplicate-recovery');
 
-    const res = await recoverRunRoute(makeRequest('/api/runs/run-duplicate-recovery/recover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+    const res = await recoverRunRoute(makeRequest('/api/runs/run-duplicate-recovery/recover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }), routeContext('run-duplicate-recovery'));
     assert.equal(res.status, 400);
     const body = await res.json();
     assert.equal(body.error.code, 'RECOVERY_FAILED');
@@ -108,7 +115,7 @@ describe('API controller layer', () => {
     setDemoRuntime(runtime);
 
     await createRunRoute(makeRequest('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId: 'run-sanitized', runCode: 'RUN-1' }) }));
-    const res = await getRunRoute(makeRequest('/api/runs/run-sanitized', { method: 'GET' }), { params: { runId: 'run-sanitized' } });
+    const res = await getRunRoute(makeRequest('/api/runs/run-sanitized', { method: 'GET' }), routeContext('run-sanitized'));
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.ok(body.run);
@@ -125,15 +132,14 @@ describe('API controller layer', () => {
 
     const res = await approveRunRoute(makeRequest('/api/runs/run-client-ids/approve', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-amends-reviewer-token': localReviewerToken() },
       body: JSON.stringify({
         runCode: 'RUN-1',
-        approvedBy: DEMO_APPROVER_USER_ID,
         approvalMessage: 'APPROVE RUN-1',
         providerId: 'sub_123',
         actions: [{ type: 'RESTORE_STRIPE_GRANDFATHERED_PRICE' }],
       }),
-    }));
+    }), routeContext('run-client-ids'));
 
     assert.equal(res.status, 400);
   });
@@ -153,7 +159,7 @@ describe('API controller layer', () => {
     setDemoRuntime(runtime);
     await createRunRoute(makeRequest('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId: 'run-inspect', runCode: 'RUN-1' }) }));
 
-    const res = await inspectRunRoute(makeRequest('/api/runs/run-inspect/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+    const res = await inspectRunRoute(makeRequest('/api/runs/run-inspect/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }), routeContext('run-inspect'));
     assert.equal(res.status, 200);
   });
 });

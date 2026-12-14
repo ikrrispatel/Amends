@@ -42,6 +42,21 @@ export function enforceRateLimit(req: Request): NextResponse | null {
   return null;
 }
 
+/**
+ * The optional Slack bridge is fail-closed. The reproducible application does
+ * not need it; enabling it requires an explicit TEST-mode flag and a separate
+ * server-side route token. No browser-supplied identity is trusted.
+ */
+export function enforceSlackMutationGate(req: Request): NextResponse | null {
+  const limited = enforceRateLimit(req);
+  if (limited) return limited;
+  if (process.env.AMENDS_LIVE_SLACK_ENABLED !== 'true') return errorResponse(503, 'SLACK_BRIDGE_DISABLED', 'The live Slack bridge is disabled by default.');
+  if ((process.env.SLACK_ACCOUNT_MODE ?? 'TEST') !== 'TEST') return errorResponse(503, 'SLACK_TEST_MODE_REQUIRED', 'Slack mutations require TEST mode.');
+  const expectedToken = process.env.AMENDS_SLACK_ROUTE_TOKEN;
+  if (!expectedToken || req.headers.get('authorization') !== `Bearer ${expectedToken}`) return errorResponse(401, 'SLACK_ROUTE_AUTH_REQUIRED', 'A server-configured Slack route token is required.');
+  return null;
+}
+
 export function parseStrictBody<T>(req: Request, schema: z.ZodType<T>): T {
   if (req.headers.get('content-type') && !req.headers.get('content-type')?.includes('application/json')) {
     throw new Error('Unsupported content type. Use application/json.');
@@ -69,7 +84,7 @@ export function errorResponse(status: number, code: string, message: string): Ne
 export function routeFailureResponse(record: { currentState?: string; sanitizedFailure?: { code?: string; message?: string } | null }, fallbackCode = 'BUSINESS_REJECTION'): NextResponse {
   const state = record.currentState ?? 'UNKNOWN';
   const message = record.sanitizedFailure?.message ?? `Run rejected while in ${state}.`;
-  const code = record.sanitizedFailure?.code ?? fallbackCode;
+  const code = fallbackCode === 'RECOVERY_FAILED' ? fallbackCode : (record.sanitizedFailure?.code ?? fallbackCode);
   return errorResponse(400, code, message);
 }
 
