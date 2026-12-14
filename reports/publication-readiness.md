@@ -11,7 +11,7 @@ golden-flow test.
 
 Local release evidence recorded on 2026-12-14:
 
-- 67 tests: 66 passed, 1 intentional Neon integration skip;
+- 71 tests: 70 passed, 1 intentional Neon integration skip;
 - typecheck, lint, webpack production build, and Playwright golden workflow
   passed;
 - six-scenario failure-injection evaluation regenerated with 1.0 drift
