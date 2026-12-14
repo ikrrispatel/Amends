@@ -32,6 +32,13 @@ claim of live-provider validation.
 
 ## Publication verification
 
-Remote repository, release, Actions, metadata, and profile synchronization
-links are appended after push and remote verification. No force push, history
-rewrite, credential publication, or unsupported performance claim is allowed.
+- Repository: [ikrrispatel/Amends](https://github.com/ikrrispatel/Amends)
+- Release: [v0.2.0](https://github.com/ikrrispatel/Amends/releases/tag/v0.2.0)
+- Release target: commit `213e4948dbeea78cb29c0c68493c13ce7cf37280`
+- GitHub Actions: [run 49399788352](https://github.com/ikrrispatel/Amends/actions/runs/49399788352) passed every job, including Playwright, Gitleaks, and npm audit.
+- Repository description and topics: applied and verified through `gh repo view`.
+- Profile README: [ikrrispatel/ikrrispatel](https://github.com/ikrrispatel/ikrrispatel) updated in commit [`35bfe0c`](https://github.com/ikrrispatel/ikrrispatel/commit/35bfe0c) with one evidence-backed Amends row change.
+- Six pin recommendations: recorded in the root ProjectForge profile-sync artifact; no unsupported pin API mutation was attempted.
+
+No force push, history rewrite, credential publication, or unsupported
+performance claim was used.

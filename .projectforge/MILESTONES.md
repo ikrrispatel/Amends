@@ -15,6 +15,6 @@
 | Interface/accessibility | yes | real persisted run dashboard, baseline/fault flow, instruction evidence, reviewer input, 5/5 verification, loading/error/empty states, and Playwright smoke | `npm run test:browser` | `34a14d5` |
 | Documentation and CI | yes | README, architecture, interview notes, license, evidence reports, and least-privilege GitHub Actions workflow | docs/config review | `d21da19` / `34a14d5` |
 | Independent review/remediation | yes | correctness/security and release/UI reviews recorded; all fixable blockers remediated | full regression suite | `0e6b3f8` / `34a14d5` |
-| Release preparation | yes | clean source tree, quality manifest, publication decision, and profile-sync work queued for verified release | portfolio/publication gates | pending remote verification |
+| Release preparation | yes | clean source tree, quality manifest, public `v0.2.0`, passing Actions run, verified repository metadata, and synchronized profile README | portfolio/publication gates | `213e494` / profile `35bfe0c` |
 | Multi-node deployment | no | intentionally out of scope; single-process SQLite plus lease is the reproducible boundary | documented non-goal | n/a |
 | Live financial integration | no | explicitly prohibited; Stripe adapter and default recovery path remain TEST-only | test-mode guards | n/a |
