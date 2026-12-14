@@ -28,5 +28,9 @@ jobs:
       - run: npm run evaluate
       - run: npm run benchmark
       - run: npm run security:secrets
-      - run: npx gitleaks dir --redact --no-banner .
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
       - run: npm audit --audit-level=high
