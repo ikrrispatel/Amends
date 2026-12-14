@@ -48,6 +48,7 @@ export const SlackReceiptInputSchema = z
     approvedAt: z.string().datetime(),
     actionType: RecoveryActionTypeSchema,
     channelId: SlackProviderIdSchema,
+    idempotencyKey: z.string().trim().min(1).max(128).optional(),
   })
   .strict();
 

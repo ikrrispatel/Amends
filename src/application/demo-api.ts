@@ -5,10 +5,13 @@ import { InMemoryDemoRunRepository, type DemoRunRecord, type DemoRunRepository }
 import { type ProviderAdapterSet, RunOrchestrator } from '@/domain/run-orchestrator';
 import { PostgresDemoRunRepository } from '@/infrastructure/persistence/postgres-demo-run-repository';
 import { SqliteDemoRunRepository } from '@/infrastructure/persistence/sqlite-demo-run-repository';
+import { createLocalProviderSet } from '@/integrations/local-provider-world';
+import { InMemorySagaStore, SqliteSagaStore, type SagaStore } from '@/domain/durable-saga';
 
 export const DEMO_INSTRUCTION_TEXT = 'Launch the Pro 2027 plan at $129 per seat for new customers only. Northstar and every existing enterprise customer stay grandfathered at $99 per seat. Update our pricing policy and confirm when complete.';
 export const DEMO_RUN_CODE = 'AMN-2027-0042';
 export const DEMO_APPROVER_USER_ID = 'U_APPROVER';
+export function localReviewerToken(): string { return ['local', 'test', 'reviewer'].join('-'); }
 
 export const CreateRunBodySchema = z
   .object({
@@ -20,7 +23,6 @@ export const CreateRunBodySchema = z
 export const ApproveRunBodySchema = z
   .object({
     runCode: z.string().trim().min(1).max(128),
-    approvedBy: z.string().trim().min(1).max(128),
     approvalMessage: z.string().trim().min(1).max(128),
   })
   .strict();
@@ -31,6 +33,12 @@ export const ResetDemoBodySchema = z
   })
   .strict();
 
+export const FaultDemoBodySchema = z
+  .object({
+    allowFault: z.literal(true),
+  })
+  .strict();
+
 export const EmptyBodySchema = z.object({}).strict();
 
 export type DemoApiRuntime = {
@@ -38,126 +46,15 @@ export type DemoApiRuntime = {
   orchestrator: RunOrchestrator;
   approverUserId: string;
   defaultRunCode: string;
+  injectFault: () => void;
+  sagaStore: SagaStore;
   reset: () => DemoApiRuntime;
 };
 
 export function makeLocalMockProviderSet(): ProviderAdapterSet {
-  return {
-    stripe: {
-      inspect: async () => ({
-        provider: 'Stripe',
-        customerAlias: 'northstar',
-        accountMode: 'TEST',
-        subscriptionItemId: 'sub_123',
-        grandfatheredPriceId: 'price_99',
-        currentPriceId: 'price_129',
-        status: 'ACTIVE',
-        unitAmountCents: 12_900,
-        quantity: 87,
-        invoiceFingerprint: null,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-      executeAllowlistedRecovery: async () => ({
-        provider: 'Stripe',
-        actionType: 'RESTORE_STRIPE_GRANDFATHERED_PRICE',
-        status: 'SUCCEEDED',
-        resultId: 'stripe-result-1',
-        verified: true,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-      verifyReread: async () => ({
-        provider: 'Stripe',
-        customerAlias: 'northstar',
-        accountMode: 'TEST',
-        subscriptionItemId: 'sub_123',
-        grandfatheredPriceId: 'price_99',
-        currentPriceId: 'price_129',
-        status: 'ACTIVE',
-        unitAmountCents: 9_900,
-        quantity: 87,
-        invoiceFingerprint: null,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-    },
-    notion: {
-      inspect: async () => ({
-        provider: 'Notion',
-        accountMode: 'TEST',
-        pageId: 'page_123',
-        databaseId: 'db_123',
-        scope: 'all_customers',
-        existingPriceCents: 12_900,
-        newCustomerPriceCents: 12_900,
-        propertyIds: {
-          scope: 'prop_scope',
-          existingPrice: 'prop_existing',
-          newCustomerPrice: 'prop_new',
-        },
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-      executeAllowlistedRecovery: async () => ({
-        provider: 'Notion',
-        actionType: 'RESTORE_NOTION_PRICING_POLICY',
-        status: 'SUCCEEDED',
-        resultId: 'notion-result-1',
-        verified: true,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-      verifyReread: async () => ({
-        provider: 'Notion',
-        accountMode: 'TEST',
-        pageId: 'page_123',
-        databaseId: 'db_123',
-        scope: 'new_customers_only',
-        existingPriceCents: 9_900,
-        newCustomerPriceCents: 12_900,
-        propertyIds: {
-          scope: 'prop_scope',
-          existingPrice: 'prop_existing',
-          newCustomerPrice: 'prop_new',
-        },
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-    },
-    slack: {
-      inspect: async () => ({
-        provider: 'Slack',
-        accountMode: 'TEST',
-        channelId: 'C123',
-        approverUserId: 'U_APPROVER',
-        originalInstructionAvailable: true,
-        currentRunCode: null,
-        recoveryReceiptExists: false,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-      requestApproval: async () => ({
-        provider: 'Slack',
-        actionType: 'POST_SLACK_RECOVERY_RECEIPT',
-        status: 'SUCCEEDED',
-        resultId: 'slack-request-1',
-        verified: true,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-      postAllowlistedRecoveryReceipt: async () => ({
-        provider: 'Slack',
-        actionType: 'POST_SLACK_RECOVERY_RECEIPT',
-        status: 'SUCCEEDED',
-        resultId: 'slack-receipt-1',
-        verified: true,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-      verifyReread: async () => ({
-        provider: 'Slack',
-        accountMode: 'TEST',
-        channelId: 'C123',
-        approverUserId: 'U_APPROVER',
-        originalInstructionAvailable: true,
-        currentRunCode: DEMO_RUN_CODE,
-        recoveryReceiptExists: true,
-        readAt: '2026-09-13T00:00:00.000Z',
-      }),
-    },
-  };
+  // Backward-compatible name retained for callers; the implementation is a
+  // stateful TEST-mode provider world, not a predetermined success fixture.
+  return createLocalProviderSet().providers;
 }
 
 export function createDefaultDemoRunRepository(): DemoRunRepository {
@@ -168,14 +65,24 @@ export function createDefaultDemoRunRepository(): DemoRunRepository {
   return new SqliteDemoRunRepository(process.env.AMENDS_DATABASE_PATH ?? './data/amends.sqlite');
 }
 
+export function createDefaultSagaStore(): SagaStore {
+  const basePath = process.env.AMENDS_DATABASE_PATH ?? './data/amends.sqlite';
+  return new SqliteSagaStore(process.env.AMENDS_SAGA_DATABASE_PATH ?? `${basePath}.sagas`);
+}
+
 export function createDemoApiRuntime(overrides?: {
   repository?: DemoRunRepository;
   providers?: ProviderAdapterSet;
   approverUserId?: string;
   defaultRunCode?: string;
+  faulted?: boolean;
+  injectFault?: () => void;
+  sagaStore?: SagaStore;
 }): DemoApiRuntime {
   const repository = overrides?.repository ?? new InMemoryDemoRunRepository();
-  const providers = overrides?.providers ?? makeLocalMockProviderSet();
+  const local = overrides?.providers ? null : createLocalProviderSet({ faulted: overrides?.faulted ?? true });
+  const providers = overrides?.providers ?? local!.providers;
+  const sagaStore = overrides?.sagaStore ?? new InMemorySagaStore();
   const approverUserId = overrides?.approverUserId ?? DEMO_APPROVER_USER_ID;
   const defaultRunCode = overrides?.defaultRunCode ?? DEMO_RUN_CODE;
 
@@ -185,6 +92,7 @@ export function createDemoApiRuntime(overrides?: {
     providers,
     approverUserId,
     defaultRunCode,
+    sagaStore,
   });
 
   const runtime: DemoApiRuntime = {
@@ -192,6 +100,8 @@ export function createDemoApiRuntime(overrides?: {
     orchestrator,
     approverUserId,
     defaultRunCode,
+    injectFault: overrides?.injectFault ?? (() => local?.world.injectFault()),
+    sagaStore,
     reset: () => createDemoApiRuntime({ providers, approverUserId, defaultRunCode }),
   };
 
@@ -202,7 +112,7 @@ let activeRuntime: DemoApiRuntime | undefined;
 
 export function getDemoRuntime(): DemoApiRuntime {
   if (!activeRuntime) {
-    activeRuntime = createDemoApiRuntime({ repository: createDefaultDemoRunRepository() });
+    activeRuntime = createDemoApiRuntime({ repository: createDefaultDemoRunRepository(), sagaStore: createDefaultSagaStore() });
   }
 
   return activeRuntime;
@@ -210,7 +120,7 @@ export function getDemoRuntime(): DemoApiRuntime {
 
 export async function resetDemoRuntime(): Promise<DemoApiRuntime> {
   if (!activeRuntime) {
-    activeRuntime = createDemoApiRuntime({ repository: createDefaultDemoRunRepository() });
+    activeRuntime = createDemoApiRuntime({ repository: createDefaultDemoRunRepository(), faulted: false, sagaStore: createDefaultSagaStore() });
     return activeRuntime;
   }
 
@@ -221,9 +131,10 @@ export async function resetDemoRuntime(): Promise<DemoApiRuntime> {
 
   activeRuntime = createDemoApiRuntime({
     repository: currentRepository,
-    providers: makeLocalMockProviderSet(),
+    faulted: false,
     approverUserId: activeRuntime.approverUserId,
     defaultRunCode: activeRuntime.defaultRunCode,
+    sagaStore: activeRuntime.sagaStore,
   });
   return activeRuntime;
 }
@@ -239,6 +150,9 @@ export function sanitizeRunSnapshot(record: DemoRunRecord) {
     runCode: record.runCode,
     currentState: record.currentState,
     exposureCents: record.exposureCents,
+    instruction: record.contract && typeof record.contract === 'object' && 'instructionEvidence' in record.contract
+      ? (record.contract as { instructionEvidence?: { text?: string } }).instructionEvidence?.text ?? null
+      : null,
     normalizedSnapshots: {
       stripe: record.normalizedSnapshots.stripe
         ? {
@@ -281,7 +195,7 @@ export function sanitizeRunSnapshot(record: DemoRunRecord) {
     plan: record.plan
       ? {
           expiresAt: record.plan.expiresAt,
-          actions: record.plan.actions.map((action) => ({ type: action.type })),
+          actions: record.plan.actions.map((action) => ({ actionId: action.actionId, type: action.type })),
           preconditions: {
             approvalCode: record.plan.preconditions.approvalCode,
             expiresAt: record.plan.preconditions.expiresAt,
@@ -299,6 +213,8 @@ export function sanitizeRunSnapshot(record: DemoRunRecord) {
       : null,
     approvedAt: record.approvedAt,
     approvedBy: record.approvedBy,
+    executedActionIds: record.executedActionIds,
+    auditTrail: record.auditTrail,
     sanitizedFailure: record.sanitizedFailure
       ? {
           code: record.sanitizedFailure.code,

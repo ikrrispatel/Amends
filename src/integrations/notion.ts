@@ -53,6 +53,7 @@ export class NotionProviderAdapter implements NotionProviderAdapterContract {
   private readonly config: NotionAdapterConfig;
   private readonly fetchImpl: NotionFetch;
   private inspected: NotionProviderState | null = null;
+  private readonly completedIdempotencyKeys = new Set<string>();
 
   constructor(config: NotionAdapterConfig, fetchImpl: NotionFetch = fetch) {
     if (!config.apiKey || !config.pageId) throw new NotionAdapterError('INVALID_CONFIG', 'Notion adapter configuration is incomplete.');
@@ -71,6 +72,7 @@ export class NotionProviderAdapter implements NotionProviderAdapterContract {
   async executeAllowlistedRecovery(context: Parameters<NotionProviderAdapterContract['executeAllowlistedRecovery']>[0]): Promise<NotionSanitizedResult> {
     const parsed = NotionExecutionContextSchema.safeParse(context);
     if (!parsed.success || parsed.data.accountMode !== 'TEST') throw new NotionAdapterError('INVALID_INPUT', 'Notion recovery requires TEST mode.');
+    if (this.completedIdempotencyKeys.has(parsed.data.idempotencyKey)) return this.result('SKIPPED', this.config.pageId);
     if (!this.inspected) throw new NotionAdapterError('PRECONDITION_FAILED', 'Notion recovery requires a prior inspection.');
     const current = await this.inspect({ provider: 'Notion', accountMode: 'TEST', pageId: this.config.pageId });
     if (current.scope !== this.inspected.scope || current.existingPriceCents !== this.inspected.existingPriceCents || current.newCustomerPriceCents !== this.inspected.newCustomerPriceCents) throw new NotionAdapterError('PRECONDITION_FAILED', 'Notion state changed after inspection.');
@@ -85,6 +87,7 @@ export class NotionProviderAdapter implements NotionProviderAdapterContract {
     }
     const reread = await this.verifyReread({ provider: 'Notion', accountMode: 'TEST', pageId: this.config.pageId });
     if (reread.scope !== 'new_customers_only' || reread.existingPriceCents !== 9900 || reread.newCustomerPriceCents !== 12900) throw new NotionAdapterError('PRECONDITION_FAILED', 'Notion recovery did not reach the trusted target state.');
+    this.completedIdempotencyKeys.add(parsed.data.idempotencyKey);
     return this.result('SUCCEEDED', this.config.pageId);
   }
 

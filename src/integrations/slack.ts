@@ -33,8 +33,9 @@ export class SlackProviderAdapter implements SlackProviderAdapterContract {
   private readonly fetchImpl: SlackFetch;
 
   constructor(config: SlackAdapterConfig, fetchImpl: SlackFetch = fetch) {
+    if (config.accountMode && config.accountMode !== 'TEST') throw new SlackAdapterError('INVALID_CONFIG', 'Slack adapter mutations require TEST mode.');
     if (!/^xoxb-/.test(config.botToken) || !config.channelId || !config.approverUserId) throw new SlackAdapterError('INVALID_CONFIG', 'Slack adapter configuration is incomplete.');
-    this.config = config;
+    this.config = { ...config, accountMode: 'TEST' };
     this.fetchImpl = fetchImpl;
   }
 

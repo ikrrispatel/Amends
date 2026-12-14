@@ -11,8 +11,8 @@ import { SqlitePersistence } from "./sqlite";
 import { SqliteDemoRunRepository } from "./sqlite-demo-run-repository";
 
 const buildValidPlan = () => {
-  const approvedAt = "2026-09-13T20:00:00.000Z";
-  const expiresAt = "2026-09-14T20:00:00.000Z";
+  const approvedAt = new Date(Date.now() - 60_000).toISOString();
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const actions = createDefaultRecoveryActions("RUN-123");
 
   return buildRecoveryPlan(
@@ -139,6 +139,22 @@ test("reopened SQLite database keeps ordered audit events intact", () => {
     const events = storeTwo.listAuditEvents("run-audit-1").map((event) => event.eventType);
     assert.deepEqual(events, ["INSPECTION_STARTED", "VERIFICATION_PASSED"]);
     storeTwo.close();
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("SQLite recovery lease admits one owner and rejects concurrent ownership", () => {
+  const tempDir = mkdtempSync(path.join(tmpdir(), "amends-lease-"));
+  const dbPath = path.join(tempDir, "amends.sqlite");
+  try {
+    const repo = new SqliteDemoRunRepository(dbPath);
+    repo.create(createDemoRunRecord({ runId: "run-lease", currentState: "APPROVED" }));
+    assert.equal(repo.acquireRecoveryLease("run-lease", "owner-a"), true);
+    assert.equal(repo.acquireRecoveryLease("run-lease", "owner-b"), false);
+    repo.releaseRecoveryLease("run-lease", "owner-a");
+    assert.equal(repo.acquireRecoveryLease("run-lease", "owner-b"), true);
+    repo.close();
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

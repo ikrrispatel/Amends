@@ -1,4 +1,5 @@
 import { type IntentExtractor } from '../ai/intent-extractor';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   type OutcomeContractV1,
   buildRecoveryPlan,
@@ -10,16 +11,17 @@ import {
 import { createCanonicalRecoveryPlanHash } from './recovery';
 import { assertValidRunTransition } from './run-states';
 import {
-  createIdempotencyKey,
   SanitizedFailureSchema,
   type SanitizedFailure,
 } from './idempotency';
-import { type DemoRunRepository, DemoRunRecordSchema, type DemoRunRecord, createDemoRunRecord } from './demo-run-repository';
+import { type DemoRunRepository, DemoRunRecordSchema, type DemoRunRecord, createDemoRunRecord, type RunAuditEntry } from './demo-run-repository';
 import { type RecoveryAction } from './recovery';
 import { type RunState } from './run-states';
 import { type StripeProviderState, type StripeSanitizedResult } from '../providers/contracts/stripe';
 import { type NotionProviderState, type NotionSanitizedResult } from '../providers/contracts/notion';
 import { type SlackProviderState, type SlackSanitizedResult } from '../providers/contracts/slack';
+import { planCompensation } from './compensation-planner';
+import { DurableSagaExecutor, InMemorySagaStore, type SagaOperationDefinition, type SagaStore } from './durable-saga';
 
 export const ORCHESTRATOR_ACCOUNT_MODE = 'TEST' as const;
 
@@ -70,6 +72,7 @@ export interface ProviderAdapterSet {
       approvedAt: string;
       actionType: RecoveryAction['type'];
       channelId: string;
+      idempotencyKey: string;
     }) => Promise<SlackSanitizedResult>;
     verifyReread: (input: { provider: 'Slack'; accountMode: 'TEST' | 'LIVE'; channelId: string; readAt?: string }) => Promise<SlackProviderState>;
   };
@@ -81,10 +84,15 @@ export interface RunOrchestratorConfig {
   providers: ProviderAdapterSet;
   approverUserId: string;
   defaultRunCode: string;
+  sagaStore?: SagaStore;
 }
 
 export class RunOrchestrator {
-  constructor(private readonly config: RunOrchestratorConfig) {}
+  private readonly sagaStore: SagaStore;
+
+  constructor(private readonly config: RunOrchestratorConfig) {
+    this.sagaStore = config.sagaStore ?? new InMemorySagaStore();
+  }
 
   public async createRun(runId: string, runCode: string, rawInstruction: string): Promise<DemoRunRecord> {
     if (await this.config.repository.get(runId)) {
@@ -108,6 +116,7 @@ export class RunOrchestrator {
       verification: null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
+      auditTrail: [this.auditEntry(0, 'INTENT_RECEIVED', 'Structured intent accepted from the deterministic extraction boundary.')],
     });
 
     const saved = await this.config.repository.create(initial);
@@ -123,7 +132,7 @@ export class RunOrchestrator {
     try {
       const nextState = record.currentState === 'CREATED' ? 'INSPECTING' : record.currentState;
       assertValidRunTransition(record.currentState, nextState);
-      record = { ...record, currentState: nextState, updatedAt: new Date().toISOString() };
+      record = { ...record, currentState: nextState, updatedAt: new Date().toISOString(), auditTrail: this.appendAudit(record, 'INSPECTION_STARTED', 'Provider snapshots requested in TEST mode.') };
 
       const stripe = await this.config.providers.stripe.inspect({
         provider: 'Stripe',
@@ -192,6 +201,7 @@ export class RunOrchestrator {
         exposureCents: exposure,
         updatedAt: new Date().toISOString(),
         sanitizedFailure: null,
+        auditTrail: this.appendAudit(record, 'DRIFT_CLASSIFIED', `${mismatches.length} deterministic business mismatches classified.`),
       };
 
       if (mismatches.length === 0) {
@@ -205,7 +215,7 @@ export class RunOrchestrator {
       const failure = this.toSanitizedFailure(error, 'INSPECTION_FAILED');
       const terminalState = this.safeFailureState(record.currentState, 'INSPECTION_FAILED');
       const failed = this.transitionState(
-        { ...record, sanitizedFailure: failure, updatedAt: new Date().toISOString() },
+        { ...record, sanitizedFailure: failure, updatedAt: new Date().toISOString(), auditTrail: this.appendAudit(record, 'INSPECTION_FAILED', failure.message ?? 'Inspection failed.') },
         terminalState,
       );
       return await this.config.repository.save(failed);
@@ -229,7 +239,28 @@ export class RunOrchestrator {
     const approvedAt = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     const actions = createDefaultRecoveryActions(runCode);
+    const safetyPlan = planCompensation(actions.map((action) => ({
+      operationId: action.actionId,
+      provider: action.type,
+      description: `Allowlisted ${action.type} recovery`,
+      dependencies: [],
+      status: 'SUCCEEDED' as const,
+      sideEffectObserved: true,
+      reversibility: 'COMPENSATABLE' as const,
+      compensationAction: action.type,
+    })));
+    if (!safetyPlan.safe || safetyPlan.orderedSteps.length !== actions.length) {
+      throw new Error('Recovery plan contains an unsafe or incomplete compensation branch.');
+    }
     const plan = buildRecoveryPlan(record.runId, runCode, approvedAt, expiresAt, actions);
+    const approvalRequest = await this.config.providers.slack.requestApproval({
+      runId: record.runId,
+      runCode,
+      approvalCommand: 'APPROVE',
+      approverUserId: this.config.approverUserId,
+      expiresAt,
+    });
+    if (approvalRequest.status === 'FAILED') throw new Error('Slack approval request failed.');
 
     record = {
       ...record,
@@ -237,6 +268,7 @@ export class RunOrchestrator {
       plan,
       updatedAt: new Date().toISOString(),
       sanitizedFailure: null,
+      auditTrail: this.appendAudit(record, 'PLAN_CREATED', `Recovery plan ${plan.hash.slice(0, 12)}… created and approval requested from ${this.config.approverUserId}.`),
     };
 
     return await this.config.repository.save(this.transitionState(record, 'APPROVAL_PENDING'));
@@ -286,12 +318,29 @@ export class RunOrchestrator {
       approvedBy,
       updatedAt: new Date().toISOString(),
       sanitizedFailure: null,
+      auditTrail: this.appendAudit(record, 'APPROVAL_GRANTED', `Plan approved by ${approvedBy}.`),
     };
 
     return await this.config.repository.save(this.transitionState(record, 'APPROVED'));
   }
 
   public async executeRecovery(runId: string): Promise<DemoRunRecord> {
+    const leaseOwner = randomUUID();
+    const acquired = await this.config.repository.acquireRecoveryLease(runId, leaseOwner);
+    if (!acquired) {
+      const current = await this.config.repository.get(runId);
+      if (!current) throw new Error(`Unknown run: ${runId}`);
+      return await this.rejectWithFailure(current, 'MANUAL_REVIEW', 'Recovery is already executing for this run.');
+    }
+
+    try {
+      return await this.executeRecoveryWithLease(runId);
+    } finally {
+      await this.config.repository.releaseRecoveryLease(runId, leaseOwner);
+    }
+  }
+
+  private async executeRecoveryWithLease(runId: string): Promise<DemoRunRecord> {
     let record = await this.config.repository.get(runId);
     if (!record) {
       throw new Error(`Unknown run: ${runId}`);
@@ -311,17 +360,18 @@ export class RunOrchestrator {
       });
     }
 
-    if (record.currentState === 'VERIFICATION_FAILED' || record.currentState === 'MANUAL_REVIEW' || record.currentState === 'PLAN_EXPIRED' || record.currentState === 'APPROVAL_DENIED' || record.currentState === 'INSPECTION_FAILED' || record.currentState === 'NO_MISMATCH' || record.currentState === 'RECOVERY_PARTIAL') {
+    if (record.currentState === 'VERIFICATION_FAILED' || record.currentState === 'MANUAL_REVIEW' || record.currentState === 'PLAN_EXPIRED' || record.currentState === 'APPROVAL_DENIED' || record.currentState === 'INSPECTION_FAILED' || record.currentState === 'NO_MISMATCH') {
       return await this.rejectWithFailure(record, 'MANUAL_REVIEW', 'Recovery is not allowed from a terminal state.');
     }
 
-    if (record.currentState !== 'APPROVED') {
+    if (record.currentState !== 'APPROVED' && record.currentState !== 'RECOVERY_PARTIAL' && record.currentState !== 'RECOVERING') {
       return await this.rejectWithFailure(record, 'MANUAL_REVIEW', 'Recovery cannot execute before approval.');
     }
 
     if (!record.plan) {
       return await this.rejectWithFailure(record, 'MANUAL_REVIEW', 'Recovery plan missing.');
     }
+    const plan = record.plan;
 
     if (record.approvedBy !== this.config.approverUserId) {
       return await this.rejectWithFailure(record, 'APPROVAL_DENIED', 'Approval actor mismatch.');
@@ -346,60 +396,49 @@ export class RunOrchestrator {
     const before = await this.config.repository.get(runId);
     const executed = new Set(before?.executedActionIds ?? []);
 
-    if (record.plan.actions.some((action) => executed.has(action.actionId))) {
+    if (record.currentState === 'APPROVED' && record.plan.actions.some((action) => executed.has(action.actionId))) {
       return await this.rejectWithFailure(record, 'MANUAL_REVIEW', 'Duplicate action execution prevented.');
     }
 
     try {
-      const actionResults = [] as Array<{ actionId: string; type: string; status: string }>;
-      for (const action of record.plan.actions) {
-        if (executed.has(action.actionId)) {
-          return await this.rejectWithFailure(record, 'RECOVERY_PARTIAL', 'Duplicate action execution prevented.');
-        }
-
-        const idempotencyKey = createIdempotencyKey(record.runId, record.plan.hash, action.actionId, action.type);
-        if (action.type === 'RESTORE_STRIPE_GRANDFATHERED_PRICE') {
-          await this.config.providers.stripe.executeAllowlistedRecovery({
-            runId: record.runId,
-            actionId: action.actionId,
-            planHash: record.plan.hash,
-            idempotencyKey,
-            approvedAt: record.approvedAt ?? new Date().toISOString(),
-            customerAlias: 'northstar',
-            accountMode: ORCHESTRATOR_ACCOUNT_MODE,
-          });
-        } else if (action.type === 'RESTORE_NOTION_PRICING_POLICY') {
-          await this.config.providers.notion.executeAllowlistedRecovery({
-            runId: record.runId,
-            actionId: action.actionId,
-            planHash: record.plan.hash,
-            idempotencyKey,
-            approvedAt: record.approvedAt ?? new Date().toISOString(),
-            accountMode: ORCHESTRATOR_ACCOUNT_MODE,
-          });
-        } else if (action.type === 'POST_SLACK_RECOVERY_RECEIPT') {
-          await this.config.providers.slack.postAllowlistedRecoveryReceipt({
-            runId: record.runId,
-            runCode: record.runCode ?? 'UNKNOWN',
-            approvedAt: record.approvedAt ?? new Date().toISOString(),
-            actionType: action.type,
-            channelId: 'C123',
-          });
-        }
-
-        executed.add(action.actionId);
-        actionResults.push({ actionId: action.actionId, type: action.type, status: 'SUCCEEDED' });
+      if (executed.size === 0) {
+        await this.assertProviderPreconditions(record);
+      }
+      if (record.currentState === 'APPROVED' || record.currentState === 'RECOVERY_PARTIAL') {
+        record = this.transitionState(record, 'RECOVERING');
+        record = await this.config.repository.save({ ...record, auditTrail: this.appendAudit(record, 'RECOVERY_STARTED', 'Recovery checkpoint persisted before provider effects.') });
+      }
+      const executionRecord: DemoRunRecord = record;
+      const sagaId = `recovery:${record.runId}:${plan.hash}`;
+      const definitions: SagaOperationDefinition[] = plan.actions.map((action, index) => ({
+        operationId: action.actionId,
+        dependencies: index === 2 ? plan.actions.slice(0, 2).map((candidate) => candidate.actionId) : [],
+        execute: async ({ idempotencyKey }) => {
+          if (action.type === 'RESTORE_STRIPE_GRANDFATHERED_PRICE') {
+            return this.config.providers.stripe.executeAllowlistedRecovery({ runId: executionRecord.runId, actionId: action.actionId, planHash: plan.hash, idempotencyKey, approvedAt: executionRecord.approvedAt ?? new Date().toISOString(), customerAlias: 'northstar', accountMode: ORCHESTRATOR_ACCOUNT_MODE });
+          }
+          if (action.type === 'RESTORE_NOTION_PRICING_POLICY') {
+            return this.config.providers.notion.executeAllowlistedRecovery({ runId: executionRecord.runId, actionId: action.actionId, planHash: plan.hash, idempotencyKey, approvedAt: executionRecord.approvedAt ?? new Date().toISOString(), accountMode: ORCHESTRATOR_ACCOUNT_MODE });
+          }
+          return this.config.providers.slack.postAllowlistedRecoveryReceipt({ runId: executionRecord.runId, runCode: executionRecord.runCode ?? 'UNKNOWN', approvedAt: executionRecord.approvedAt ?? new Date().toISOString(), actionType: action.type, channelId: 'C123', idempotencyKey });
+        },
+      }));
+      const sagaExecutor = new DurableSagaExecutor(this.sagaStore, definitions);
+      if (!this.sagaStore.get(sagaId)) sagaExecutor.start(sagaId);
+      const saga = await sagaExecutor.resume(sagaId);
+      for (const operation of saga.operations.filter((candidate) => candidate.status === 'SUCCEEDED')) {
+        if (executed.has(operation.operationId)) continue;
+        executed.add(operation.operationId);
+        const action = plan.actions.find((candidate) => candidate.actionId === operation.operationId)!;
+        record = await this.config.repository.save({ ...record, executedActionIds: Array.from(executed), updatedAt: new Date().toISOString(), sanitizedFailure: null, auditTrail: this.appendAudit(record, 'ACTION_CHECKPOINTED', `Durable saga checkpoint persisted after ${action.type}.`) });
+      }
+      if (saga.status !== 'COMPLETED') {
+        const failure = saga.operations.find((operation) => operation.status === 'FAILED');
+        throw new Error(failure?.failure ?? 'Durable recovery saga did not complete.');
       }
 
-      record = this.transitionState(
-        {
-          ...record,
-          executedActionIds: Array.from(executed),
-          updatedAt: new Date().toISOString(),
-        },
-        'RECOVERING',
-      );
-      record = this.transitionState(record, 'VERIFYING');
+      record = await this.config.repository.save({ ...record, executedActionIds: Array.from(executed), updatedAt: new Date().toISOString() });
+      record = this.transitionState({ ...record, auditTrail: this.appendAudit(record, 'VERIFICATION_STARTED', 'Fresh provider rereads requested after compensation.') }, 'VERIFYING');
 
       const refreshedStripe = await this.config.providers.stripe.verifyReread({
         provider: 'Stripe',
@@ -460,6 +499,7 @@ export class RunOrchestrator {
         },
         verification: failureSet,
         updatedAt: new Date().toISOString(),
+        auditTrail: this.appendAudit(record, failureSet.passes ? 'VERIFICATION_PASSED' : 'VERIFICATION_FAILED', failureSet.passes ? 'All recovery invariants passed.' : 'One or more recovery invariants failed.'),
       };
 
       if (failureSet.passes) {
@@ -548,8 +588,10 @@ export class RunOrchestrator {
 
   private toSanitizedFailure(error: unknown, fallbackState: 'INSPECTION_FAILED' | 'APPROVAL_DENIED' | 'PLAN_EXPIRED' | 'MANUAL_REVIEW' | 'RECOVERY_PARTIAL' | 'VERIFICATION_FAILED'): SanitizedFailure {
     const message = error instanceof Error ? error.message : 'Unknown failure';
-    const code = message.includes('approval') || message.includes('approver') || message.includes('APPROVE')
-      ? 'PRECONDITION_FAILED'
+    const code = message.includes('state changed')
+      ? 'CONFLICT'
+      : message.includes('approval') || message.includes('approver') || message.includes('APPROVE')
+        ? 'PRECONDITION_FAILED'
       : message.includes('expired') || message.includes('hash') || message.includes('Duplicate action execution prevented')
         ? 'PRECONDITION_FAILED'
         : message.includes('provider') || message.includes('timeout')
@@ -561,5 +603,36 @@ export class RunOrchestrator {
       message: message.slice(0, 200),
       provider: fallbackState === 'INSPECTION_FAILED' ? 'Stripe' : undefined,
     });
+  }
+
+  private auditEntry(sequence: number, event: string, detail: string): RunAuditEntry {
+    return { sequence, event, detail: detail.slice(0, 500), at: new Date().toISOString(), previousHash: null, hash: null };
+  }
+
+  private appendAudit(record: DemoRunRecord, event: string, detail: string): RunAuditEntry[] {
+    const draft = this.auditEntry(record.auditTrail.length, event, detail);
+    const previousHash = record.auditTrail.at(-1)?.hash ?? null;
+    const unsigned = { ...draft, previousHash, hash: null };
+    const hash = createHash('sha256').update(JSON.stringify({ ...unsigned, hash: undefined }), 'utf8').digest('hex');
+    return [...record.auditTrail, { ...unsigned, hash }];
+  }
+
+  private async assertProviderPreconditions(record: DemoRunRecord): Promise<void> {
+    const [stripe, notion, slack] = await Promise.all([
+      this.config.providers.stripe.inspect({ provider: 'Stripe', customerAlias: 'northstar', accountMode: ORCHESTRATOR_ACCOUNT_MODE }),
+      this.config.providers.notion.inspect({ provider: 'Notion', accountMode: ORCHESTRATOR_ACCOUNT_MODE, pageId: 'page_123' }),
+      this.config.providers.slack.inspect({ provider: 'Slack', accountMode: ORCHESTRATOR_ACCOUNT_MODE, channelId: 'C123' }),
+    ]);
+    const snapshot = record.normalizedSnapshots;
+    const same = snapshot.stripe && snapshot.notion && snapshot.slack
+      && snapshot.stripe.status === stripe.status
+      && snapshot.stripe.unitAmountCents === stripe.unitAmountCents
+      && snapshot.stripe.quantity === stripe.quantity
+      && snapshot.notion.scope === notion.scope
+      && snapshot.notion.existingPriceCents === notion.existingPriceCents
+      && snapshot.notion.newCustomerPriceCents === notion.newCustomerPriceCents
+      && snapshot.slack.currentRunCode === slack.currentRunCode
+      && snapshot.slack.recoveryReceiptExists === slack.recoveryReceiptExists;
+    if (!same) throw new Error('Provider state changed after approval; reapproval required.');
   }
 }

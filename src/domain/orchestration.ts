@@ -208,7 +208,7 @@ export function buildRecoveryPlan(
     riskLabel: 'MEDIUM',
     reversibility: 'COMPENSATING_ONLY',
     preconditions: {
-      runState: 'APPROVED',
+      runState: 'APPROVAL_PENDING',
       planHash: preconditionHash,
       approvalCode: `APPROVE ${runCode}`,
       actorAllowlist: ['slack-approver'],

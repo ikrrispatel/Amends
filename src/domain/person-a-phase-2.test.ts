@@ -201,6 +201,7 @@ describe('Person A Phase 2 requirements', () => {
       approvedAt: null,
       approvedBy: null,
       executedActionIds: [],
+      auditTrail: [],
       sanitizedFailure: null,
     };
 
@@ -538,6 +539,6 @@ describe('Person A Phase 2 requirements', () => {
     assert.equal(approved.currentState, 'APPROVED');
 
     const result = await orchestrator.executeRecovery('run-failure');
-    assert.equal(result.currentState, 'MANUAL_REVIEW');
+    assert.equal(result.currentState, 'RECOVERY_PARTIAL');
   });
 });

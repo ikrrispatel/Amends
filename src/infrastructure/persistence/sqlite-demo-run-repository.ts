@@ -14,6 +14,11 @@ export class SqliteDemoRunRepository implements DemoRunRepository {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS demo_run_leases (
+        run_id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        acquired_at INTEGER NOT NULL
+      );
     `);
   }
 
@@ -68,8 +73,21 @@ export class SqliteDemoRunRepository implements DemoRunRepository {
     return rows.map((row) => DemoRunRecordSchema.parse(JSON.parse(row.record_json)));
   }
 
+  acquireRecoveryLease(runId: string, owner: string, ttlMs = 120_000): boolean {
+    const result = this.store.db.prepare(`
+      INSERT INTO demo_run_leases (run_id, owner, acquired_at) VALUES (?, ?, ?)
+      ON CONFLICT(run_id) DO UPDATE SET owner = excluded.owner, acquired_at = excluded.acquired_at
+      WHERE demo_run_leases.acquired_at < ?
+    `).run(runId, owner, Date.now(), Date.now() - ttlMs);
+    return result.changes === 1;
+  }
+
+  releaseRecoveryLease(runId: string, owner: string): void {
+    this.store.db.prepare('DELETE FROM demo_run_leases WHERE run_id = ? AND owner = ?').run(runId, owner);
+  }
+
   reset(): void {
-    this.store.db.prepare('DELETE FROM demo_runs').run();
+    this.store.db.exec('DELETE FROM demo_run_leases; DELETE FROM demo_runs;');
   }
 
   close(): void {

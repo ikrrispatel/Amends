@@ -34,7 +34,7 @@ export const VALID_RUN_STATE_TRANSITIONS: Record<RunState, readonly RunState[]> 
   INSPECTION_FAILED: [],
   APPROVAL_DENIED: [],
   PLAN_EXPIRED: [],
-  RECOVERY_PARTIAL: [],
+  RECOVERY_PARTIAL: ['RECOVERING', 'MANUAL_REVIEW'],
   VERIFICATION_FAILED: [],
 } as const;
 

@@ -32,6 +32,11 @@ export class PostgresDemoRunRepository {
         created_at TIMESTAMPTZ NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS demo_run_leases (
+        run_id TEXT PRIMARY KEY REFERENCES demo_runs(run_id) ON DELETE CASCADE,
+        owner TEXT NOT NULL,
+        acquired_at TIMESTAMPTZ NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS demo_actions (
         idempotency_key TEXT PRIMARY KEY,
         run_id TEXT NOT NULL REFERENCES demo_runs(run_id),
@@ -71,6 +76,22 @@ export class PostgresDemoRunRepository {
   async list(): Promise<DemoRunRecord[]> {
     const rows = await this.sql<DemoRunRow[]>`SELECT run_id,record_json,created_at,updated_at FROM demo_runs ORDER BY created_at ASC,run_id ASC`;
     return rows.map((row) => DemoRunRecordSchema.parse(decodeJson(row.record_json)));
+  }
+
+  async acquireRecoveryLease(runId: string, owner: string, ttlMs = 120_000): Promise<boolean> {
+    await this.sql`CREATE TABLE IF NOT EXISTS demo_run_leases (run_id TEXT PRIMARY KEY REFERENCES demo_runs(run_id) ON DELETE CASCADE, owner TEXT NOT NULL, acquired_at TIMESTAMPTZ NOT NULL)`;
+    const rows = await this.sql<{ run_id: string }[]>`
+      INSERT INTO demo_run_leases (run_id, owner, acquired_at)
+      VALUES (${runId}, ${owner}, NOW())
+      ON CONFLICT (run_id) DO UPDATE SET owner = EXCLUDED.owner, acquired_at = EXCLUDED.acquired_at
+      WHERE demo_run_leases.acquired_at < NOW() - (${ttlMs} * INTERVAL '1 millisecond')
+      RETURNING run_id
+    `;
+    return rows.length === 1;
+  }
+
+  async releaseRecoveryLease(runId: string, owner: string): Promise<void> {
+    await this.sql`DELETE FROM demo_run_leases WHERE run_id=${runId} AND owner=${owner}`;
   }
 
   async reset(): Promise<void> {

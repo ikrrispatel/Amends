@@ -42,11 +42,10 @@ export class OpenAIIntentExtractor implements IntentExtractor {
       throw new Error('Intent extraction requires raw instruction text.');
     }
 
-    if (!this.client) {
-      throw new Error(
-        'OpenAI SDK implementation is blocked: no structured client is configured. Use FixtureIntentExtractor for demo/tests; the real SDK integration is not available in this repo.',
-      );
-    }
+    // Credential-free operation is deliberate: the deterministic parser is the
+    // safe fallback, while a configured model is treated as untrusted input.
+    // Neither path can authorize recovery or decide provider correctness.
+    if (!this.client) return extractIntentContract(rawInstruction, undefined);
 
     const request: StructuredIntentRequest = {
       type: 'INTENT_EXTRACTION_V1',

@@ -27,6 +27,17 @@ export const VerificationResultSchema = z
 
 export type VerificationResult = z.infer<typeof VerificationResultSchema>;
 
+export const RunAuditEntrySchema = z.object({
+  sequence: z.number().int().nonnegative(),
+  event: z.string().trim().min(1).max(128),
+  detail: z.string().trim().min(1).max(500),
+  at: z.string().datetime(),
+  previousHash: z.string().regex(/^[a-f0-9]{64}$/).nullable().default(null),
+  hash: z.string().regex(/^[a-f0-9]{64}$/).nullable().default(null),
+}).strict();
+
+export type RunAuditEntry = z.infer<typeof RunAuditEntrySchema>;
+
 export const DemoRunRecordSchema = z
   .object({
     runId: z.string().trim().min(1).max(128),
@@ -49,6 +60,7 @@ export const DemoRunRecordSchema = z
     approvedAt: z.string().datetime().nullable().default(null),
     approvedBy: z.string().trim().max(128).nullable().default(null),
     executedActionIds: z.array(z.string().trim().min(1).max(128)).default([]),
+    auditTrail: z.array(RunAuditEntrySchema).max(500).default([]),
     sanitizedFailure: SanitizedFailureSchema.nullable().default(null),
   })
   .strict();
@@ -60,10 +72,13 @@ export interface DemoRunRepository {
   create(record: DemoRunRecord): DemoRunRecord | Promise<DemoRunRecord>;
   save(record: DemoRunRecord): DemoRunRecord | Promise<DemoRunRecord>;
   list(): DemoRunRecord[] | Promise<DemoRunRecord[]>;
+  acquireRecoveryLease(runId: string, owner: string, ttlMs?: number): boolean | Promise<boolean>;
+  releaseRecoveryLease(runId: string, owner: string): void | Promise<void>;
 }
 
 export class InMemoryDemoRunRepository implements DemoRunRepository {
   private readonly store = new Map<string, DemoRunRecord>();
+  private readonly recoveryLeases = new Map<string, { owner: string; acquiredAt: number }>();
 
   get(runId: string): DemoRunRecord | undefined {
     const value = this.store.get(runId);
@@ -91,6 +106,18 @@ export class InMemoryDemoRunRepository implements DemoRunRepository {
   list(): DemoRunRecord[] {
     return Array.from(this.store.values()).map((entry) => structuredClone(entry));
   }
+
+  acquireRecoveryLease(runId: string, owner: string, ttlMs = 120_000): boolean {
+    const current = this.recoveryLeases.get(runId);
+    const now = Date.now();
+    if (current && current.owner !== owner && now - current.acquiredAt < ttlMs) return false;
+    this.recoveryLeases.set(runId, { owner, acquiredAt: now });
+    return true;
+  }
+
+  releaseRecoveryLease(runId: string, owner: string): void {
+    if (this.recoveryLeases.get(runId)?.owner === owner) this.recoveryLeases.delete(runId);
+  }
 }
 
 export function createDemoRunRecord(input: Partial<DemoRunRecord> & Pick<DemoRunRecord, 'runId' | 'currentState'>): DemoRunRecord {
@@ -114,6 +141,7 @@ export function createDemoRunRecord(input: Partial<DemoRunRecord> & Pick<DemoRun
     approvedAt: input.approvedAt ?? null,
     approvedBy: input.approvedBy ?? null,
     executedActionIds: input.executedActionIds ?? [],
+    auditTrail: input.auditTrail ?? [],
     sanitizedFailure: input.sanitizedFailure ?? null,
   });
 
